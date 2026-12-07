@@ -1,4 +1,4 @@
-"""Persistent Local RAG Engine for Fallout Companions (SQLite + Conversational Coreference).
+"""Persistent Local RAG Engine for Lucy MacLean (SQLite + Conversational Coreference).
 
 - Automatically indexes all modular JSON knowledge packs in `bridge/lore_kb/*.json`
   into a persistent SQLite database (`bridge/state/lore_index.sqlite`).
@@ -17,6 +17,73 @@ from pathlib import Path
 HERE = Path(__file__).parent
 KB_DIR = HERE / "lore_kb"
 DB_PATH = HERE / "state" / "lore_index.sqlite"
+USER_PROFILE_DIR = Path.home() / ".lucy_ai_bridge"
+CUSTOM_LORE_LOCAL = KB_DIR / "custom_lore.json"
+CUSTOM_LORE_GLOBAL = USER_PROFILE_DIR / "custom_lore.json"
+MAIN_KB_LOCAL = KB_DIR / "tv_series_s1_s2.json"
+MAIN_KB_CUSTOM_GLOBAL = USER_PROFILE_DIR / "tv_series_s1_s2_custom.json"
+PERSONA_LOCAL = HERE / "companions" / "lucy" / "persona.md"
+PERSONA_CUSTOM_LOCAL = HERE / "companions" / "lucy" / "persona_custom.md"
+PERSONA_CUSTOM_GLOBAL = USER_PROFILE_DIR / "persona_custom.md"
+
+
+def sync_update_safe_lore_and_persona() -> None:
+    """Synchronizes custom_lore.json and persona_custom.md with %USERPROFILE%\\.lucy_ai_bridge\\
+    so extracting a mod update never overwrites user-added lore cards or custom persona edits."""
+    try:
+        KB_DIR.mkdir(parents=True, exist_ok=True)
+        USER_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+
+    merged_cards: dict[str, dict] = {}
+    for src in (CUSTOM_LORE_GLOBAL, CUSTOM_LORE_LOCAL):
+        if src.is_file():
+            try:
+                items = json.loads(src.read_text(encoding="utf-8"))
+                if isinstance(items, list):
+                    for it in items:
+                        if isinstance(it, dict) and it.get("id"):
+                            merged_cards[it["id"]] = it
+            except Exception:
+                pass
+
+    if merged_cards:
+        out_list = list(merged_cards.values())
+        payload = json.dumps(out_list, indent=2, ensure_ascii=False) + "\n"
+        for dst in (CUSTOM_LORE_LOCAL, CUSTOM_LORE_GLOBAL):
+            try:
+                if not dst.is_file() or dst.read_text(encoding="utf-8") != payload:
+                    dst.write_text(payload, encoding="utf-8")
+            except Exception:
+                pass
+
+    # Also restore custom persona.md if present in custom backup
+    custom_persona_txt = None
+    for p_src in (PERSONA_CUSTOM_LOCAL, PERSONA_CUSTOM_GLOBAL):
+        if p_src.is_file():
+            try:
+                txt = p_src.read_text(encoding="utf-8").strip()
+                if txt:
+                    custom_persona_txt = txt + "\n"
+                    break
+            except Exception:
+                pass
+    if custom_persona_txt:
+        for p_dst in (PERSONA_LOCAL, PERSONA_CUSTOM_LOCAL, PERSONA_CUSTOM_GLOBAL):
+            try:
+                if not p_dst.is_file() or p_dst.read_text(encoding="utf-8") != custom_persona_txt:
+                    p_dst.write_text(custom_persona_txt, encoding="utf-8")
+            except Exception:
+                pass
+
+    if MAIN_KB_CUSTOM_GLOBAL.is_file():
+        try:
+            full_custom_txt = MAIN_KB_CUSTOM_GLOBAL.read_text(encoding="utf-8")
+            if full_custom_txt.strip() and (not MAIN_KB_LOCAL.is_file() or MAIN_KB_LOCAL.read_text(encoding="utf-8") != full_custom_txt):
+                MAIN_KB_LOCAL.write_text(full_custom_txt, encoding="utf-8")
+        except Exception:
+            pass
 
 
 def _strip_accents(text: str) -> str:
@@ -29,11 +96,22 @@ def _tokenize(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]{2,}", norm) if len(w) >= 2}
 
 
+def _ordered_kb_files() -> list[Path]:
+    """Returns canonical JSON files first and custom_lore.json last so custom cards override any matching IDs."""
+    if not KB_DIR.exists():
+        return []
+    files = sorted(KB_DIR.glob("*.json"))
+    canon = [p for p in files if p.name.lower() != "custom_lore.json"]
+    custom = [p for p in files if p.name.lower() == "custom_lore.json"]
+    return canon + custom
+
+
 def _compute_kb_hash() -> str:
+    sync_update_safe_lore_and_persona()
     h = hashlib.sha256()
     if not KB_DIR.exists():
         return ""
-    for p in sorted(KB_DIR.glob("*.json")):
+    for p in _ordered_kb_files():
         h.update(p.name.encode("utf-8"))
         h.update(p.read_bytes())
     return h.hexdigest()
@@ -42,9 +120,15 @@ def _compute_kb_hash() -> str:
 class PersistentLoreRAG:
     def __init__(self, db_path: Path = DB_PATH):
         self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._docs: list[dict] = []
-        self._init_and_sync_db()
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._init_and_sync_db()
+        except (OSError, sqlite3.Error):
+            fallback_db = Path.home() / ".lucy_ai_bridge" / "state" / "lore_index.sqlite"
+            self.db_path = fallback_db
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._init_and_sync_db()
 
     def _init_and_sync_db(self) -> None:
         kb_hash = _compute_kb_hash()
@@ -70,9 +154,12 @@ class PersistentLoreRAG:
             if stored_hash != kb_hash and KB_DIR.exists():
                 conn.execute("DELETE FROM lore_docs")
                 docs_loaded = 0
-                for p in sorted(KB_DIR.glob("*.json")):
+                for p in _ordered_kb_files():
                     items = json.loads(p.read_text(encoding="utf-8"))
                     for item in items:
+                        kw_en = item.get("keywords_en") or item.get("keywords", [])
+                        kw_es = item.get("keywords_es") or item.get("keywords", [])
+                        body = item.get("content") or item.get("summary", "")
                         conn.execute(
                             """
                             INSERT OR REPLACE INTO lore_docs (id, pack, title, keywords_en, keywords_es, content)
@@ -82,9 +169,9 @@ class PersistentLoreRAG:
                                 item["id"],
                                 item.get("pack", p.stem),
                                 item["title"],
-                                json.dumps(item.get("keywords_en", []), ensure_ascii=False),
-                                json.dumps(item.get("keywords_es", []), ensure_ascii=False),
-                                item["content"],
+                                json.dumps(kw_en, ensure_ascii=False),
+                                json.dumps(kw_es, ensure_ascii=False),
+                                body,
                             ),
                         )
                         docs_loaded += 1
@@ -106,7 +193,7 @@ class PersistentLoreRAG:
         for doc_id, pack, title, kw_en_json, kw_es_json, content in rows:
             kw_en = [_strip_accents(k) for k in json.loads(kw_en_json)]
             kw_es = [_strip_accents(k) for k in json.loads(kw_es_json)]
-            all_kw = kw_en + kw_es
+            all_kw = list(dict.fromkeys(kw_en + kw_es))
             kw_tokens = set()
             for k in all_kw:
                 kw_tokens.update(_tokenize(k))
@@ -137,6 +224,8 @@ class PersistentLoreRAG:
                     score += 8.0
         score += len(q_tokens & doc["kw_tokens"]) * 3.5
         score += len(q_tokens & doc["content_tokens"]) * 0.8
+        if doc.get("pack") in ("tv_series_s1_s2", "custom_lore"):
+            score *= 1.15
         return score
 
     def retrieve(
@@ -167,15 +256,16 @@ class PersistentLoreRAG:
 
         scored.sort(key=lambda x: x[0], reverse=True)
         results: list[dict] = []
+        best_sc = scored[0][0] if scored else 0.0
         for idx, (sc, doc) in enumerate(scored[:top_k]):
             if idx == 0 and sc >= 3.0:
                 results.append(doc)
-            elif idx > 0 and sc >= 8.5:
+            elif idx > 0 and sc >= 8.5 and sc >= best_sc * 0.45:
                 results.append(doc)
 
         if is_chat and not results:
             for doc in self._docs:
-                if doc["id"] == "lucy_journey_overview_s1_s2":
+                if doc["id"] in ("lucy_journey_overview_s1_s2", "lucy_viaje_completo_t1_t2"):
                     results.append(doc)
                     break
 

@@ -1,211 +1,104 @@
-# Fallout 4 — Lucy MacLean (Vault 33): 100% Local Generative AI & Voice Companion
-### Compañera Completa con IA Generativa y Voz en Tiempo Real 100% Local (Ediciones en Inglés y Español)
+# Lucy MacLean — Vault 33 Generative AI Companion (`LucyCompanionFO4`)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT%20%28Open%20Permissions%29-brightgreen.svg)](LICENSE)
-[![Fallout 4 Compatibility](https://img.shields.io/badge/Fallout%204-1.10.163%20%2B%20Next--Gen%2FAE-blue.svg)](#universal-compatibility)
-[![100% Local AI](https://img.shields.io/badge/AI%20%26%20Voice-100%25%20Local%20%28Zero%20Cloud%20%2F%20%240%20Cost%29-orange.svg)](#hardware--performance)
-[![Hardware Tested](https://img.shields.io/badge/Tested%20On-NVIDIA%20RTX%203060%20%28Mid--Range%29-success.svg)](#hardware--performance)
+> *"Okey-dokey! My name is Lucy MacLean of Vault 33. I'm qualified in intermediate irrigation, moral conflict resolution, and basic rifle marksmanship—and I'm sure if we follow the Golden Rule, we'll get through the Commonwealth just fine!"*
 
-> **🌍 Language Navigation / Navegación de Idioma:**
-> - 🇺🇸 **[English Documentation (Complete Guide, Architecture & Installation)](#english-documentation)**
-> - 🇪🇸 **[Documentación en Español (Guía Completa, Arquitectura e Instalación)](#documentación-en-español)**
-> - 🎬 **[Watch the Real-Time In-Game Video Showcase on YouTube / Ver Vídeo de Demostración en YouTube](https://youtu.be/JSrjqPxMAB4)**
-> - 📦 **[Download on Nexus Mods (Fallout 4 Mod #110865)](https://www.nexusmods.com/fallout4/mods/110865)**
-
-[![Watch the Real-Time Showcase on YouTube](https://img.youtube.com/vi/JSrjqPxMAB4/maxresdefault.jpg)](https://youtu.be/JSrjqPxMAB4)
+A **100% Local Generative AI Companion Mod** for **Fallout 4**, inspired by [`Bagomojo/rdr2-companion`](https://github.com/Bagomojo/rdr2-companion) and powered locally by **Ollama (`qwen2.5:7b`)** + **Kokoro-ONNX Synchronous Streaming TTS**.
 
 ---
 
-<a name="english-documentation"></a>
-# 🇺🇸 English Documentation
+## Key Features
 
-## 1. Overview: A New Era for In-Game Companions
-**Lucy MacLean (Vault 33) — Local Generative AI Companion** brings **Lucy MacLean** from the *Fallout* TV series into **Fallout 4** as a **complete, lore-friendly companion** powered by **real-time, 100% local Generative AI, persistent SQLite RAG memory, and real-time neural voice synthesis**.
+1. **100% Local Execution (Zero Cloud API Costs):**
+   - **LLM Brain:** Runs locally on your GPU via **Ollama (`qwen2.5:7b`)** using structured JSON outputs (`DECISION_SCHEMA`), keeping ~6.7 GB of VRAM free on a 12 GB RTX 3060 and generating responses at **~50–59 tokens/s** (~1.8s total latency).
+   - **Synchronous Streaming Neural Voice (`kokoro-onnx`):** Runs on CPU (**0 MB VRAM overhead**) at ~5x real-time speed. Lucy splits her response into clauses and starts speaking the first clause in **~250–350 ms** while synthesizing the rest in a background queue.
+   - **Real-Time Microphone Voice Input (`faster-whisper-base` INT8 CPU + `winmm.dll`):** Speak directly to Lucy through your microphone while playing Fallout 4 with **~380–420 ms** local CPU transcription and **0 MB VRAM overhead**! Hold **`B`**, **`F7`**, or **`MOUSE4`** (Push-to-Talk, default) without ever losing game focus, or switch to **Hands-Free Voice Activity Detection (`VAD`)** right from the `F8` Pip-Boy HUD header!
+   - **Click-Through Fallout 4 HUD Subtitle Overlay:** Displays Lucy's lines in classic Vault-Tec green/amber at the bottom of your screen (`WS_EX_TRANSPARENT | WS_EX_TOPMOST`).
 
-Unlike traditional scripted companions limited to a fixed dialogue tree—or cloud-dependent AI mods that require paid API keys and suffer from network lag—this project runs **100% locally on your own PC**:
-- **🔒 100% Offline & Zero Cloud Dependency:** No OpenAI/ElevenLabs subscriptions, no API keys, no internet connection required during gameplay, and **$0.00 cost forever**.
-- **⚡ Smooth Performance on Mid-Range Hardware (RTX 3060):** Specifically engineered and benchmarked on a **mid-range, previous-generation GPU (NVIDIA GeForce RTX 3060 12 GB + Intel Core i7-12700)**. By running token-streamed LLM inference (`qwen2.5:3b`) and neural TTS (`Kokoro-ONNX 82M`) on CPU P-cores (`num_gpu=0`), **Fallout 4 keeps 100% of your GPU's 3D pipeline and VRAM** with **zero frame drops** (`0.00s` latency on gameplay barks and `~1.8s` Time-To-First-Audio on open-ended live chat).
-- **💬 Real-Time Open Conversation (`F8` Live Chat) + Spoken Voice:** Press **`F8`** at any moment to open an in-game Pip-Boy terminal, type **any question or comment**, and hear Lucy answer you **in her own voice** clause-by-clause while her response streams onto your screen.
-- **🧠 Deep Persistent SQLite RAG Memory (TV Series Seasons 1 & 2 + Fallout Lore):** Lucy remembers every detail of her life in Vault 33, her father Hank MacLean's betrayal at Shady Sands, Cooper Howard (The Ghoul) cutting off her finger outside the Super Duper Mart and selling her to Snip-Snip, Maximus, her brother Norm discovering "Bud's Buds" in Vault 31, and her pursuit of Hank to New Vegas—while respecting strict **anti-spoiler rules** so she never spoils Fallout 4 quests you haven't played yet.
-- **🤝 Complete Native Fallout 4 Companion Mechanics:**
-  - **Vault 111 Exterior Overlook Encounter:** Find Lucy waiting by the exterior control console outside Vault 111 after she tracks your cryogenic pod's depressurization signal from a Vault-Tec terminal in New Vegas.
-  - **Interactive Recruitment & Companion Menu (`E`):** Choose whether to recruit her now or leave her waiting at the Vault 111 overlook. When recruited, press **`E`** on her to ask her opinion of your surroundings, hear a story, trade gear (`OpenInventory`), toggle Follow/Wait, check your Affinity score, or dismiss her.
-  - **Real-Time Affinity System (`0..1000`) & Permanent Companion Perk:** Reacts in real time to your actions (completing quests, hacking terminals, picking locks, building settlements, upgrading gear vs. murder, pickpocketing, trespassing, or chem addiction) and awards the permanent **"The Golden Rule (Vault 33)"** Perk at `1000 / 1000` Affinity (+100% Speech XP, +100% Location Discovery XP, +15% self-defense damage).
-  - **Instant Iconic Voice Barks (`0.00s` Latency):** Pre-cached neural audio for combat start (*"Okey-dokey, let's get to it!"*), post-combat victory (*"All dispatched! Okey-dokey, we made it through in one piece!"*), recruitment, orders, and affinity reactions.
+2. **Authentic Lucy MacLean Persona & Lore Expertise:**
+   - **Vault 33 Wholesome Optimism:** Polite, earnest, slightly scandalized by surface savagery (*"Oh, sugar!"*, *"Goodness gracious!"*), and devoted to the **Golden Rule**—while gradually getting tougher as she survives the Wasteland with you.
+   - **Fallout TV Series & Classic Fallout Lore Expert:** Knows the full story of **Vaults 31, 32, and 33** (*Bud's Buds*, Bud Askins' brain-on-a-Roomba, her father Hank MacLean, her brother Norm, Lee Moldaver, Siggi Wilzig & CX404/ Dogmeat, Cooper Howard / The Ghoul, Maximus, Snip-Snip at the Super Duper Mart, Vault 4, and the fall of Shady Sands) as well as **classic Fallout (1997)** history (Vault 13's broken Water Chip, Vault 15, Necropolis, Mariposa's FEV vats, and The Master).
+   - **10 Rotating Line Styles & 4-Gram Anti-Repeat Filter:** Rotates between `vault_rule`, `tv_callback`, `golden_rule`, `fallout_lore`, `polite_horror`, `okey_dokey`, `player_tease`, `body_complaint`, `naive_question`, and `callback`, and blocks repeated 4-word phrases across sessions.
+   - **Persistent Relationship & Memory Journal (`bridge/state/lucy.json`):** Tracks `trust` (0–100), `respect` (0–100), and a persistent first-person memory journal summarized at the end of every play session.
 
----
+3. **Custom Screen-Accurate 3D Ella Purnell / Vault 33 Appearance (`v1.9.1` Overhaul):**
+   - **Custom 3D Facial & Doe-Eye Sculpt (`LucyHead.nif`, `LucyEyes.nif`, `LucyLashes.nif`):** Binary-patched 3D mesh sculpt featuring closer-set, soulful round doe-eyes, de-hooded *pretarsal* upper eyelids, dainty softly upturned nose, Ella Purnell's signature broad U-rounded feminine chin & wide-oval jawline, and plush Cupid's bow lips—while preserving 100% of `.tri` blinking/expressions and real-time `.fuz` lip-sync!
+   - **Custom 2K Skin/Makeup & HD Chestnut-Olive-Hazel Eyes (`LucyHead_d/n/s.dds`, `LucyEyeHazel_d.dds`):** Confident feathered dark-espresso brows, warm terracotta-rose mucosal waterline, subtle nose/cheek micro-freckles, signature lower-left-cheek beauty mark, and +26% warm chestnut-olive-hazel doe-irises with zero neck seam.
+   - **Custom `LucyVault33Hair` Hairstyle:** Center-parted cheekbone-grazing curtain bangs, bouncy pulled-back wavy ponytail, and delicate loose neck tendrils (`HairColor18DeepBrown`), paired with her custom **Vault 33 Jumpsuit** (`ArmoVault33LucyJumpsuit`, gold **`33`** on back and collar), Pip-Boy, and asymmetric right leather arm bracer.
+   - **Bonus Player Suit:** A second **Vault 33 Jumpsuit** is automatically added to your inventory so you can match Lucy if you wish!
 
-## 2. Two 100% Independent Standalone Editions Included
-This repository includes **two completely separated, standalone editions** so there is never any language mixing or translation delay:
-
-| Folder | Edition | Voice Engine | In-Game `.esp`/`.ba2` | Live Chat (`F8`) & RAG DB |
-| :--- | :--- | :--- | :--- | :--- |
-| **[`english_edition/`](english_edition/)** | **100% Pure English Edition** | `af_bella` (`lang="en-us"`) | 100% English Menus, Perk & Journal | 100% English Prompts & 16 English RAG Cards |
-| **[`spanish_edition/`](spanish_edition/)** | **100% Pure Spanish Edition (Castellano)** | `ef_dora` (`lang="es"`) | 100% Spanish Menus, Perk & Journal | 100% Spanish Prompts (with `ñ`, accents & `¿¡`) & 16 Spanish RAG Cards |
+4. **Universal Fallout 4 Compatibility (`1.10.163` + Next-Gen / AE `1.10.980+`):**
+   - **`HEDR v1.0`**, **`BA2 v1` (`GNRL` & `DX10`)**, **0 Creation Club requirements**, and **0 F4SE requirements**.
+   - Works on pure Vanilla Fallout 4 by logging native `GetFormID()` integers from Papyrus and resolving **5,526+** Fallout 4 Locations, Cells, Worldspaces, Weather types, Weapons, NPCs, and Creature Races via `bridge/fo4_resolver.py`.
 
 ---
 
-## 3. System Architecture & How It Works
+## How to Play (Quick Start)
 
-```mermaid
-flowchart LR
-    subgraph FO4["Fallout 4 Game Engine (100% Vanilla / No F4SE Required)"]
-        ESP["LucyCompanionFO4.esp + .ba2\n• Ella Purnell CharGen Face\n• Custom Vault 33 Jumpsuit\n• Vault 111 Overlook Encounter\n• Companion Menu (E) & Affinity"]
-        LOG["Papyrus User Log\nLucyCompanionBridge.0.log"]
-        ESP -->|"20 Hz Event Telemetry"| LOG
-    end
+### Step 1 — Start the Local AI Bridge (Before or During Fallout 4)
+Double-click or run in an external terminal:
+```bat
+c:\proyectos_python\Mods_Fallout\lucy_companion_fo4\iniciar_lucy_bridge.cmd
+```
+This launcher automatically:
+1. Configures `Documents\My Games\Fallout4\Fallout4Custom.ini` to enable `[Papyrus]` user log output (`bEnableLogging=1`, `bEnableTrace=1`).
+2. Starts `ollama serve` in the background if it isn't already running.
+3. Starts the local bridge (`bridge/server.py`) watching `Documents\My Games\Fallout4\Logs\Script\User\LucyCompanionBridge.0.log`, initializes **Kokoro-ONNX**, and opens the transparent **HUD Subtitle Overlay**.
 
-    subgraph BRIDGE["Local Python AI Bridge (CPU P-Cores — 0% GPU Contention)"]
-        SRV["server.py + fo4_resolver.py\n(5,537 FormIDs Resolved)"]
-        BARKS["barks.py\nPre-Cached Instant Barks\n(0.00s Latency)"]
-        RAG["lore_rag.py (SQLite RAG)\nTV Series S1-S2 + Fallout Lore\n(Sub-millisecond BM25 + Context)"]
-        LLM["decide.py -> Local Ollama\n(qwen2.5:3b, num_gpu=0)\nClause-by-Clause Token Stream"]
-        TTS["voice_local.py -> Kokoro-ONNX\n(af_bella EN / ef_dora ES)\nSynchronous Audio Queue"]
-        HUD["hud_subtitle.py\nIn-Game Subtitle Overlay\n+ F8 Live Pip-Boy Chat"]
-    end
+### Step 2 — Meet & Interact with Lucy in Fallout 4
+The mod (`LucyCompanionFO4.esp`, `LucyCompanionFO4 - Main.ba2`, `LucyCompanionFO4 - Textures.ba2`) is already installed in your `Fallout 4\Data` folder and enabled in `plugins.txt`.
 
-    LOG --> SRV
-    HUD -->|"Player Chat (F8)"| SRV
-    SRV -->|"Combat / Orders / Affinity"| BARKS
-    BARKS -->|"0.00s WAV"| TTS
-    SRV -->|"Open Chat / World Observation"| RAG
-    RAG --> LLM
-    LLM -->|"First Clause (~1.8s)"| TTS
-    LLM -->|"Streaming Text"| HUD
+When you load any save (or exit Vault 111):
+- **Lucy MacLean** spawns near the **Sanctuary Hills Bridge** (and automatically teleports to your side if you load a save elsewhere in the Commonwealth).
+- Open your **Pip-Boy -> `[INV]` -> `[AID]`** tab. You will find **4 reusable `[Lucy]` command holotapes/transponders** at the top of your Aid list (you can favorite them to your D-Pad / number hotkeys!):
+  1. **`[Lucy] 1. Ask Lucy's Thoughts`:** Ask Lucy to comment immediately on your current location, weather, enemies, or weapon.
+  2. **`[Lucy] 2. Toggle Follow / Wait Here`:** Switch Lucy between following you (`[FOLLOWING]`) and holding position (`[WAITING]`).
+  3. **`[Lucy] 3. Vault 33 & TV Lore Chat`:** Ask Lucy to share a longer story about Vault 33, her father Hank, her brother Norm, The Ghoul, Maximus, or Vault-Tec's history.
+  4. **`[Lucy] 4. Summon Lucy to My Side`:** Instantly teleport Lucy to your side if she gets stuck or falls behind.
+
+In addition to manual commands, Lucy automatically reacts every **30 seconds** (`heartbeat`) and triggers immediate reactions on **Combat Start**, **Combat End**, **Location Changes**, **Radiation Storms**, and **Low Player Health / High Rads**.
+
+---
+
+## Auditioning & Switching Lucy's Kokoro Voice
+
+We generated 6 English voice audition files in [`bridge/voice_samples/`](file:///c:/proyectos_python/Mods_Fallout/lucy_companion_fo4/bridge/voice_samples):
+- **`af_bella` (Default):** Energetic, bright, youthful American female voice that fits Lucy MacLean's Vault 33 personality best.
+- **`lucy_blend`:** Custom weighted blend (`55% af_heart + 30% af_bella + 15% af_sky`).
+- **`af_heart`:** Warm, expressive American female voice.
+- **`af_sky`:** Bright, bubbly, naive American female voice.
+- **`af_sarah`:** Articulate, polite Vault-committee voice.
+- **`bf_emma`:** Crisp British female voice.
+
+To switch voices at any time, edit [`bridge/companions/lucy/companion.ini`](file:///c:/proyectos_python/Mods_Fallout/lucy_companion_fo4/bridge/companions/lucy/companion.ini):
+```ini
+kokoro_voice = af_bella
 ```
 
 ---
 
-<a name="hardware--performance"></a>
-## 4. Hardware Benchmark & Zero-Cloud Design
-One of the core goals of this project is proving that **next-generation interactive AI companions do not require expensive cloud APIs or flagship $2,000 GPUs**:
+## Project Structure
 
-| Component | Tested Hardware (Mid-Range Setup) | Resource Allocation | Measured Latency |
-| :--- | :--- | :--- | :--- |
-| **Fallout 4 (Ultra, 1080p/1440p)** | **NVIDIA GeForce RTX 3060 (12 GB)** | **100% Dedicated GPU** (`0 MB` VRAM stolen by AI) | Locked **60 FPS** (0 stutter) |
-| **Iconic Gameplay Barks** (`barks.py`) | **Disk WAV Cache -> `winsound`** | `0%` CPU / `0%` GPU | **`0.00s` (`~6–40 ms`)** |
-| **Persistent Lore RAG** (`lore_rag.py`) | **SQLite + In-Memory BM25/Bigram** | `< 5 MB` RAM | **`< 1 ms`** |
-| **Local LLM Streaming** (`qwen2.5:3b`) | **Intel Core i7-12700 (8 P-Cores)** | `num_gpu=0`, `num_thread=8`, `num_ctx=1536` | **`~13–15 tokens/s`** (`~1.5s` first clause) |
-| **Local Neural Voice** (`Kokoro-ONNX 82M`) | **CPU ONNX Runtime** | Synthesizes clause 1 while clause 2 generates | **`~180–250 ms`** per clause (**`~1.8s` total TTFA**) |
-
----
-
-## 5. Tools & Prerequisites
-To run the mod and the local AI bridge on Windows 10/11, you only need free, open-source local tools:
-
-1. **Fallout 4 or Fallout 4 VR (PC — Steam or GOG):**
-   - Compatible out of the box with **`1.10.163` (Pre-Next-Gen / GOG)**, **`1.10.980+` (Next-Gen / Anniversary Edition)**, and **Fallout 4 VR** (`setup_fo4_ini.py` and `server.py` automatically detect both `My Games\Fallout4` and `My Games\Fallout4VR`).
-   - Requires **only** `Fallout4.esm` (zero DLC, zero Creation Club, and zero F4SE / DLL dependencies).
-2. **Local AI & Voice Backend — Choose EITHER Option A (Ollama + Kokoro-ONNX) OR Option B (KoboldCpp All-in-One):**
-   - **Option A — [Ollama](https://ollama.com/) (`127.0.0.1:11434`) + [Kokoro-ONNX](https://github.com/thewh1teagle/kokoro-onnx):**
-     - Download and install Ollama for Windows, then pull `qwen2.5:3b` (~1.9 GB):
-       ```powershell
-       ollama pull qwen2.5:3b
-       ```
-     - Install **[eSpeak NG](https://github.com/espeak-ng/espeak-ng/releases)** (`espeak-ng-X64.msi`) and Python dependencies (`pip install -r requirements.txt`).
-   - **Option B — [KoboldCpp](https://github.com/LostRuins/koboldcpp) (`127.0.0.1:5001` Unified LLM + `audio.cpp` TTS):**
-     - Load any GGUF language model and enable `audio.cpp` TTS inside `koboldcpp.exe` on default port `5001`.
-     - The Bridge (`companion.ini` with `llm_backend = auto` and `tts_backend = auto`, or set explicitly to `koboldcpp`) automatically connects to KoboldCpp's `/v1/chat/completions` and `/api/extra/tts` (`/v1/audio/speech`) endpoints with zero `pip` packages required!
-
----
-
-## 6. Step-by-Step Installation & Usage (English Edition)
-
-### Step 1: Enable Fallout 4 Papyrus User Logging
-Run the included helper script once to ensure `bEnableLogging=1` and `bEnableTrace=1` are set in your `Fallout4Custom.ini`:
-```powershell
-python english_edition/bridge/setup_fo4_ini.py
+```text
+lucy_companion_fo4/
+├── iniciar_lucy_bridge.cmd          # One-click launcher (INI check + Ollama + Bridge + HUD + Voice)
+├── build_lucy_mod.py                # Builds & installs LucyCompanionFO4.esp + Main.ba2 + Textures.ba2
+├── CREDITS.md                       # Open Modding Policy & Full Attribution (Bagomojo, Kokoro, Qwen)
+├── README.md                        # User & Developer Guide
+├── build_out/                       # Compiled Fallout 4 Mod Files (also installed in Fallout 4\Data)
+│   ├── LucyCompanionFO4.esp
+│   ├── LucyCompanionFO4 - Main.ba2
+│   └── LucyCompanionFO4 - Textures.ba2
+├── papyrus_src/                     # 6 Fallout 4 Papyrus Scripts (.psc)
+└── bridge/                          # 100% Local Python AI Bridge
+    ├── server.py                    # Log watcher, HTTP server, LINE_STYLES & anti-repeat engine
+    ├── decide.py                    # Local Ollama (qwen2.5:7b) client with JSON Schema enforcement
+    ├── fo4_resolver.py              # Resolves 5,526+ Fallout 4 FormIDs without F4SE
+    ├── voice_local.py               # Synchronous clause-streaming Kokoro-ONNX TTS engine
+    ├── hud_subtitle.py              # Click-through topmost Fallout 4 HUD subtitle overlay
+    ├── memory.py                    # End-of-session LLM memory recap into state/lucy.json
+    ├── test_scenarios.py            # Offline end-to-end test suite (5 Fallout 4 scenarios + voice)
+    ├── audition_voices.py           # Generates WAV samples in bridge/voice_samples/
+    └── companions/lucy/
+        ├── companion.ini            # Model, voice, speed & cooldown settings
+        └── persona.md               # Lucy MacLean's full Vault 33 & Fallout TV lore persona
 ```
-
-### Step 2: Install the Mod Files into `Fallout 4\Data`
-You can either **copy the pre-built files** from [`english_edition/build_out/`](english_edition/build_out/):
-- `LucyCompanionFO4.esp`
-- `LucyCompanionFO4 - Main.ba2`
-- `LucyCompanionFO4 - Textures.ba2`
-
-into your `Fallout 4\Data` folder and enable `*LucyCompanionFO4.esp` in your mod manager / `plugins.txt`, **OR** run the automated builder/installer script:
-```powershell
-python english_edition/build_lucy_mod.py --install
-```
-
-### Step 3: Start the Local AI Bridge Server
-Run **`python start_lucy_bridge.py`** (or `python bridge/server.py`) and **`python open_lucy_chat.py`** inside the `Lucy_AI_Bridge_EN` folder.
-- The live Pip-Boy chat window and subtitle overlay will appear on your screen.
-
-### Step 4: Meet, Recruit & Chat with Lucy in Fallout 4!
-1. **Meet Lucy Outside Vault 111:** Walk out of Vault 111 (or fast-travel to Vault 111 on an existing save). Lucy is waiting right next to the **Vault 111 exterior elevator control console** (`~12.5m` off the elevator platform). *(You can also use **`[Lucy] 4. Call / Summon Lucy Here`** in your Pip-Boy `Aid` tab to bring her directly to you).*
-2. **Recruit Her (`E`):** Walk up to her and press **`E`** to read her story and recruit her as your companion (*"Okey-dokey, let's get to it!"*), or leave her waiting at the Vault 111 overlook until you need her.
-3. **Companion Menu (`E`):** Anytime she is traveling with you, press **`E`** on her to open her 7-option Companion Menu (Ask opinion, Tell story, Trade inventory, Follow/Wait, Check Affinity & Perk, Dismiss).
-4. **Live Interactive Voice & Text Chat (`F8`):** Press **`F8`** at any moment to open the live Pip-Boy chat window, type any question in English, press **`Enter`**, and hear Lucy respond in real time! Press **`ESC`** or **`F8`** to minimize the chat and return to gameplay.
-
----
----
-
-<a name="documentación-en-español"></a>
-# 🇪🇸 Documentación en Español
-
-## 1. Descripción General: Un Antes y un Después en Compañeros para Videojuegos
-**Lucy MacLean (Refugio 33) — Compañera con IA Generativa Local** integra a **Lucy MacLean** (protagonista de la serie de TV *Fallout*, interpretada por Ella Purnell) dentro de **Fallout 4** como una **compañera completa** dotada de **inteligencia artificial generativa en tiempo real, memoria persistente RAG en SQLite y síntesis de voz neuronal 100% local**.
-
-A diferencia de los compañeros tradicionales limitados a frases pregrabadas —o de los mods de IA basados en la nube que exigen pagar suscripciones o claves API externas—, **todo el sistema se ejecuta al 100% en local dentro de tu propio PC**:
-- **🔒 100% Local, Sin Nube y Coste Cero (`0 €`):** Sin conexión a servidores externos, sin claves API de pago, sin telemetría y totalmente gratuito para siempre.
-- **⚡ Rendimiento Fluido en Tarjetas de Gama Media (Probado en NVIDIA RTX 3060 12 GB):** Diseñado específicamente para funcionar con total fluidez en equipos con gráficas de gama media que no son de última generación (como una **RTX 3060**) junto a un procesador multinúcleo (`i7-12700`). Al asignar la inferencia del modelo de lenguaje (`qwen2.5:3b`) y el motor de voz (`Kokoro-ONNX 82M`) a los núcleos P de la CPU (`num_gpu=0`), **Fallout 4 conserva el 100% de la tarjeta gráfica y su memoria VRAM**, logrando **60 FPS estables**, **`0.00s` de latencia** en frases de combate/órdenes y **`~1.8s` hasta el primer audio (TTFA)** en conversación libre.
-- **💬 Conversación Abierta en Tiempo Real (`F8`) con Voz:** Pulsa **`F8`** en cualquier momento para abrir una ventana estilo Pip-Boy, escribe cualquier pregunta o comentario (con soporte completo para tildes, `ñ` y `¿¡`) y escucha a Lucy responderte con su voz en tiempo real cláusula por cláusula.
-- **🧠 Memoria Persistente RAG en SQLite (Temporadas 1 y 2 de la Serie + Lore de Fallout):** Lucy recuerda con precisión toda su vida en el Refugio 33, el secuestro y la traición de su padre Hank MacLean en Shady Sands, cómo Cooper Howard (El Necrófago) la torturó, le cortó el dedo índice frente al Super Duper Mart y la vendió a *Snip-Snip*, su viaje con Maximus, el descubrimiento de su hermano Norm en el Refugio 31 (*«Los Colegas de Bud»*) y su llegada a New Vegas, manteniendo además **protección estricta contra spoilers** de las misiones de Fallout 4 que aún no hayas jugado.
-- **🤝 Mecánicas Completas de Compañera de Fallout 4:**
-  - **Encuentro e Historia en la Explanada Exterior del Refugio 111:** Lucy te espera junto al puesto de control exterior del ascensor del Refugio 111 tras haber rastreado la señal de apertura de tu cápsula criogénica desde una terminal de Vault-Tec en New Vegas.
-  - **Menú de Reclutamiento y Menú de Compañera al pulsar `E`:** Decide al conocerla si quieres que viaje contigo (*«¡Oki-doki, vamos al lío!»*) o que te espere allí para más adelante. Una vez reclutada, pulsa **`E`** sobre ella para pedirle opinión sobre el lugar actual, escuchar una historia, intercambiar equipo (`OpenInventory`), alternar *Seguirme / Esperar aquí*, consultar vuestra Afinidad o despedirla.
-  - **Sistema de Afinidad en Tiempo Real (`0..1000`) y Ventaja Especial Permanente:** Reacciona al instante ante tus acciones (completar misiones, hackear terminales, forzar cerraduras, mejorar equipo o construir en asentamientos frente a asesinatos, robos, allanamientos o adicciones) y al llegar a `1000 / 1000` te otorga la ventaja permanente **«La Regla de Oro (Refugio 33)»** (doble de XP en persuasión y al descubrir ubicaciones + +15% de daño en defensa propia).
-  - **Frases Icónicas Instantáneas fuera del Chat (`0.00s` de latencia):** Audios pre-cacheados para el inicio de combate (*«¡Oki-doki, vamos al lío! ¡Intentemos no perder ningún dedo esta vez!»*), fin de combate al estilo Codsworth (*«¡Todo despachado! ¡Oki-doki, hemos salido de una pieza!»*), órdenes y reacciones de afinidad.
-
----
-
-## 2. Dos Ediciones 100% Independientes Incluidas
-El repositorio incluye **dos ediciones autónomas y separadas** para garantizar cero mezclas de idioma y máxima velocidad:
-- **[`spanish_edition/`](spanish_edition/) (Edición Íntegra en Español):** Plugin `.esp`/`.ba2` en español, voz femenina en español (`ef_dora`, `lang="es"`), base RAG en español y ventana de chat `F8` en español.
-- **[`english_edition/`](english_edition/) (Edición Íntegra en Inglés):** Plugin `.esp`/`.ba2` en inglés, voz femenina en inglés (`af_bella`, `lang="en-us"`), base RAG en inglés y ventana de chat `F8` en inglés.
-
----
-
-## 3. Herramientas Necesarias e Instalación Paso a Paso (Edición en Español)
-
-### Requisitos Previos (100% Gratuitos y Locales)
-1. **Fallout 4 para PC (Steam o GOG):** Compatible de forma nativa tanto con la versión **`1.10.163`** como con **`1.10.980+` (Next-Gen / AE)**. Solo requiere `Fallout4.esm` (sin DLCs, sin Creation Club y sin F4SE).
-2. **[Ollama](https://ollama.com/):** Instálalo en Windows y descarga el modelo ligero `qwen2.5:3b` (~1.9 GB):
-   ```powershell
-   ollama pull qwen2.5:3b
-   ```
-3. **[eSpeak NG](https://github.com/espeak-ng/espeak-ng/releases):** Instala el paquete `espeak-ng-X64.msi` en su ruta por defecto (`C:\Program Files\eSpeak NG`).
-4. **Python 3.10+:** Instala las dependencias ligeras desde la raíz del repositorio:
-   ```powershell
-   pip install -r requirements.txt
-   ```
-
-### Paso 1: Activar el Log de Usuario de Papyrus en Fallout 4
-Ejecuta una sola vez el script de configuración automática:
-```powershell
-python spanish_edition/bridge/setup_fo4_ini.py
-```
-
-### Paso 2: Instalar los Archivos del Mod en `Fallout 4\Data`
-Puedes copiar directamente los 3 archivos ya compilados de [`spanish_edition/build_out/`](spanish_edition/build_out/) (`LucyCompanionFO4.esp`, `LucyCompanionFO4 - Main.ba2` y `LucyCompanionFO4 - Textures.ba2`) a tu carpeta `Fallout 4\Data`, o ejecutar el instalador automático:
-```powershell
-python spanish_edition/build_lucy_mod.py --install
-```
-
-### Paso 3: Iniciar el Servidor Puente de IA Local
-Ejecuta **`python iniciar_lucy_bridge.py`** (o `python bridge/server.py`) y **`python abrir_chat_lucy.py`** dentro de la carpeta `Lucy_AI_Bridge_ES`.
-- Verás aparecer la ventana interactiva de comunicaciones Pip-Boy y los subtítulos HUD en pantalla.
-
-### Paso 4: ¡Juega, Recluta a Lucy y Chatea en Tiempo Real!
-1. **Encuentro en el Refugio 111:** Al salir del ascensor del Refugio 111 (o viajando rápido al Refugio 111 en tu partida actual), encontrarás a Lucy esperando junto a la consola de control exterior del Refugio 111. *(También puedes usar el objeto **`[Lucy] 4. Llamar / Acercar a Lucy aquí`** en la pestaña `Ayuda` de tu Pip-Boy).*
-2. **Reclutamiento y Menú de Compañera (`E`):** Pulsa **`E`** sobre ella para conocer su historia, reclutarla como compañera o darle órdenes e intercambiar inventario.
-3. **Chat Libre por Voz (`F8`):** Pulsa **`F8`** en cualquier momento para escribir cualquier pregunta y escuchar a Lucy contestarte con su voz en tiempo real.
-
----
-
-<a name="universal-compatibility"></a>
-## 📜 Open Modding Policy, Universal Compatibility & Credits
-- **100% Open Permissions (MIT License):** Free to use, modify, translate, and redistribute.
-- **Universal Fallout 4 Compatibility:** Built with `HEDR v1.0` and `BA2 v1` (`GNRL` & `DX10 v1`) for native compatibility across Fallout 4 `1.10.163` and `1.10.980+` (Next-Gen/AE) with zero Creation Club requirements.
-- **Full Credits:** See **[CREDITS.md](CREDITS.md)** for full attribution to **Bagomojo** (`rdr2-companion`), **Ollama / Qwen**, **Kokoro-ONNX**, **eSpeak NG**, and **Bethesda Game Studios**.

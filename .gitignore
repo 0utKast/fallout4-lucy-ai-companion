@@ -16,3 +16,5 @@ venv/
 **/assets/
 *.log
 *.jsonl
+*_custom.json
+persona_custom.md

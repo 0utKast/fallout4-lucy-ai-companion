@@ -23,23 +23,24 @@ BRIDGE_STREAM_URL = "http://127.0.0.1:7777/chat_stream"
 def _try_trigger_bridge_hud() -> bool:
     if "--standalone" in sys.argv:
         return False
-    try:
-        req = urllib.request.Request(
-            BRIDGE_OPEN_URL,
-            data=b"{}",
-            headers={"Content-Type": "application/json; charset=utf-8"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            if data.get("ok") and data.get("hud_active"):
-                print(
-                    "[HUD Pip-Boy] ¡Abierto el Chat HUD Pip-Boy en Pantalla directamente dentro de Fallout 4!",
-                    flush=True,
-                )
-                return True
-    except Exception:
-        pass
+    for port in (7777, 7778, 7779, 7780):
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/open_chat",
+                data=b"{}",
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=1.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if data.get("ok") and data.get("hud_active") and data.get("companion", "lucy") == "lucy":
+                    print(
+                        "[HUD Pip-Boy] ¡Abierto el Chat HUD Pip-Boy en Pantalla para Lucy MacLean directamente dentro de Fallout 4!",
+                        flush=True,
+                    )
+                    return True
+        except Exception:
+            continue
     return False
 
 
@@ -50,7 +51,7 @@ def main() -> None:
     ui_queue: queue.Queue = queue.Queue()
 
     root = tk.Tk()
-    root.title("Chat HUD Pip-Boy en Pantalla — Lucy MacLean")
+    root.title("Chat HUD Pip-Boy en Pantalla — Lucy MacLean (Arrastra aquí o en la barra verde para mover)")
     root.overrideredirect(False)
     root.attributes("-topmost", True)
     root.attributes("-alpha", 0.94)
@@ -58,45 +59,63 @@ def main() -> None:
 
     screen_w = root.winfo_screenwidth()
     screen_h = root.winfo_screenheight()
+    from hud_subtitle import get_work_area, load_hud_layout, save_hud_layout
 
-    compact_mode = True
-    auto_hide_on_send = True
-    font_size = 16
+    w_left, w_top, w_right, safe_bottom = get_work_area(screen_w, screen_h)
+    work_w = max(800, w_right - w_left)
+    work_h = max(500, safe_bottom - w_top)
+    layout = load_hud_layout()
 
-    def _apply_hud_geometry() -> None:
-        if compact_mode:
-            c_w = int(screen_w * 0.66)
-            c_h = int(screen_h * 0.30)
-            c_x = (screen_w - c_w) // 2
-            c_y = int(screen_h * 0.63)
-        else:
-            c_w = int(screen_w * 0.72)
-            c_h = int(screen_h * 0.52)
-            c_x = (screen_w - c_w) // 2
-            c_y = int(screen_h * 0.24)
-        root.geometry(f"{c_w}x{c_h}+{c_x}+{c_y}")
+    compact_mode = bool(layout.get("compact_mode", True))
+    auto_hide_on_send = bool(layout.get("auto_hide_on_send", True))
+    font_size = int(layout.get("font_size", 16))
 
-    _apply_hud_geometry()
-
-    # Píldora HUD discreta abajo a la derecha al ocultar
     pill_win = tk.Toplevel(root)
     pill_win.withdraw()
     pill_win.overrideredirect(True)
     pill_win.attributes("-topmost", True)
-    pill_win.attributes("-alpha", 0.80)
+    pill_win.attributes("-alpha", 0.85)
     pill_win.configure(bg="#26FF7E", padx=1, pady=1)
-    pill_w = 340
+    pill_w = 350
     pill_h = 34
-    pill_x = max(20, screen_w - pill_w - 28)
-    pill_y = max(20, int(screen_h * 0.94))
+    default_pill_x = max(w_left + 20, w_right - pill_w - 28)
+    default_pill_y = max(w_top + 20, safe_bottom - pill_h - 8)
+    pill_x = int(layout.get("pill_x", default_pill_x))
+    pill_y = int(layout.get("pill_y", default_pill_y))
     pill_win.geometry(f"{pill_w}x{pill_h}+{pill_x}+{pill_y}")
 
-    pill_inner = tk.Frame(pill_win, bg="#08110B", padx=8, pady=4)
+    def _apply_hud_geometry(reset_pos: bool = False) -> None:
+        if compact_mode:
+            c_w = int(work_w * 0.66)
+            c_h = max(270, int(work_h * 0.30))
+            def_x = w_left + (work_w - c_w) // 2
+            def_y = min(w_top + int(work_h * 0.54), safe_bottom - c_h - 48)
+        else:
+            c_w = int(work_w * 0.72)
+            c_h = max(380, int(work_h * 0.52))
+            def_x = w_left + (work_w - c_w) // 2
+            def_y = min(w_top + int(work_h * 0.22), safe_bottom - c_h - 48)
+        if reset_pos:
+            layout.pop("chat_x", None)
+            layout.pop("chat_y", None)
+            layout["pill_x"] = default_pill_x
+            layout["pill_y"] = default_pill_y
+            pill_win.geometry(f"{pill_w}x{pill_h}+{default_pill_x}+{default_pill_y}")
+            save_hud_layout(layout)
+        cx = int(layout.get("chat_x", def_x))
+        cy = int(layout.get("chat_y", def_y))
+        cx = max(0, min(screen_w - 240, cx))
+        cy = max(0, min(safe_bottom - c_h - 42, cy))
+        root.geometry(f"{c_w}x{c_h}+{cx}+{cy}")
+
+    _apply_hud_geometry()
+
+    pill_inner = tk.Frame(pill_win, bg="#08110B", padx=8, pady=4, cursor="fleur")
     pill_inner.pack(fill="both", expand=True)
 
     pill_lbl = tk.Label(
         pill_inner,
-        text="● COMMS PIP-BOY: LUCY [CHAT HUD]",
+        text="✥ COMMS PIP-BOY: LUCY [CHAT / MOVER]",
         font=("Consolas", 10, "bold"),
         fg="#26FF7E",
         bg="#08110B",
@@ -107,13 +126,13 @@ def main() -> None:
     inner = tk.Frame(root, bg="#08110B", padx=18, pady=12)
     inner.pack(fill="both", expand=True)
 
-    header = tk.Frame(inner, bg="#0D1F14", padx=10, pady=6)
+    header = tk.Frame(inner, bg="#0D1F14", padx=10, pady=6, cursor="fleur")
     header.pack(side="top", fill="x", pady=(0, 8))
 
     title_lbl = tk.Label(
         header,
-        text="CHAT HUD PIP-BOY EN PANTALLA // LUCY MACLEAN (REFUGIO 33)",
-        font=("Consolas", 13, "bold"),
+        text="✥ [ARRASTRAR PARA MOVER] CHAT HUD PIP-BOY // LUCY MACLEAN",
+        font=("Consolas", 12, "bold"),
         fg="#26FF7E",
         bg="#0D1F14",
         cursor="fleur",
@@ -127,14 +146,21 @@ def main() -> None:
         drag_state["y"] = event.y_root - root.winfo_y()
 
     def _do_drag(event) -> None:
-        nx = event.x_root - drag_state["x"]
-        ny = event.y_root - drag_state["y"]
+        nx = max(0, min(screen_w - 160, event.x_root - drag_state["x"]))
+        ny = max(0, min(screen_h - 100, event.y_root - drag_state["y"]))
         root.geometry(f"+{nx}+{ny}")
+
+    def _end_drag(event) -> None:
+        layout["chat_x"] = root.winfo_x()
+        layout["chat_y"] = root.winfo_y()
+        save_hud_layout(layout)
 
     header.bind("<ButtonPress-1>", _start_drag)
     header.bind("<B1-Motion>", _do_drag)
+    header.bind("<ButtonRelease-1>", _end_drag)
     title_lbl.bind("<ButtonPress-1>", _start_drag)
     title_lbl.bind("<B1-Motion>", _do_drag)
+    title_lbl.bind("<ButtonRelease-1>", _end_drag)
 
     input_frame = tk.Frame(
         inner,

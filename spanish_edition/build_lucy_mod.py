@@ -17,6 +17,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -142,6 +143,49 @@ def _ba2_crc32(data: bytes) -> int:
     return crc
 
 
+def _prepare_papyrus_x86_runtime(temp_dir: str) -> bool:
+    syswow = r"C:\Windows\SysWOW64"
+    if os.path.isfile(os.path.join(syswow, "msvcr110.dll")) and os.path.isfile(
+        os.path.join(syswow, "msvcp110.dll")
+    ):
+        return False
+    vcredist_x86 = os.path.join(
+        os.path.dirname(FO4_ROOT),
+        "Steamworks Shared",
+        "_CommonRedist",
+        "vcredist",
+        "2012",
+        "vcredist_x86.exe",
+    )
+    if not os.path.isfile(vcredist_x86):
+        return False
+    with open(vcredist_x86, "rb") as f:
+        data = f.read()
+    off, cabs = 0, []
+    while True:
+        idx = data.find(b"MSCF\x00\x00\x00\x00", off)
+        if idx < 0:
+            break
+        cb = struct.unpack_from("<I", data, idx + 8)[0]
+        cabs.append((cb, idx))
+        off = idx + 8
+    if not cabs:
+        return False
+    cb_max, idx_max = max(cabs)
+    outer_cab = os.path.join(temp_dir, "outer.cab")
+    with open(outer_cab, "wb") as f:
+        f.write(data[idx_max : idx_max + cb_max])
+    subprocess.check_call(["expand.exe", outer_cab, "-F:a2", temp_dir], stdout=subprocess.DEVNULL)
+    a2_cab = os.path.join(temp_dir, "a2")
+    for src_entry, dst_dll in (
+        ("F_CENTRAL_msvcr110_x86", "msvcr110.dll"),
+        ("F_CENTRAL_msvcp110_x86", "msvcp110.dll"),
+    ):
+        subprocess.check_call(["expand.exe", a2_cab, f"-F:{src_entry}", temp_dir], stdout=subprocess.DEVNULL)
+        os.replace(os.path.join(temp_dir, src_entry), os.path.join(temp_dir, dst_dll))
+    return True
+
+
 def compile_papyrus_scripts() -> None:
     os.makedirs(PAPYRUS_OUT_DIR, exist_ok=True)
     base_scripts = os.path.join(FO4_DATA_DIR, "Scripts", "Source", "Base")
@@ -153,7 +197,11 @@ def compile_papyrus_scripts() -> None:
         f"-o={PAPYRUS_OUT_DIR}",
         "-a",
     ]
-    subprocess.run(cmd, check=True)
+    with tempfile.TemporaryDirectory() as rt_dir:
+        env = {**os.environ, "COMPLUS_OnlyUseLatestCLR": "1"}
+        if _prepare_papyrus_x86_runtime(rt_dir):
+            env["PATH"] = rt_dir + os.pathsep + env.get("PATH", "")
+        subprocess.run(cmd, check=True, env=env)
     print("[Papyrus] Compiled 6 scripts into papyrus_out/.")
 
 
@@ -359,6 +407,12 @@ def _extract_vanilla_dx10_mips(ba2_filename: str, target_rel: str) -> bytes | No
 
 def build_vault33_textures_ba2(dst_tex_ba2: str) -> None:
     tex_records: list[tuple[str, int, int, int, int, list[tuple[int, int, int, int]], bytes]] = []
+    chunks_2048_bc16 = [
+        (0, 4194304, 0, 0),
+        (4194304, 1048576, 1, 1),
+        (5242880, 262144, 2, 2),
+        (5505024, 87408, 3, 11),
+    ]
     chunks_1024_bc16 = [
         (0, 1048576, 0, 0),
         (1048576, 262144, 1, 1),
@@ -434,6 +488,23 @@ def build_vault33_textures_ba2(dst_tex_ba2: str) -> None:
         if orig_mips is not None:
             v33_mips = _transform_bc16_mips_81_to_33(orig_mips, w0, h0, mips)
             tex_records.append((dst_33_rel, w0, h0, mips, dxgi_fmt, cdefs, v33_mips))
+
+    # Append v1.9.3 FaceGen-Native Ella Purnell Skin/Makeup (1024/1024/512) & Chestnut-Olive-Hazel Eye Textures (DX10 DDS 148-byte header stripped)
+    char_asset_dir = os.path.join(THIS_DIR, "assets", "character")
+    for fn_dds, dst_char_rel, cw0, ch0, cmips, cdxgi, ccdefs in [
+        ("LucyHead_d.dds", "Textures\\Actors\\Character\\LucyMacLean\\LucyHead_d.dds", 1024, 1024, 11, 77, chunks_1024_bc16),
+        ("LucyHead_n.dds", "Textures\\Actors\\Character\\LucyMacLean\\LucyHead_n.dds", 1024, 1024, 11, 83, chunks_1024_bc16),
+        ("LucyHead_s.dds", "Textures\\Actors\\Character\\LucyMacLean\\LucyHead_s.dds", 512, 512, 10, 83, chunks_512_bc16),
+        ("LucyEyeHazel_d.dds", "Textures\\Actors\\Character\\LucyMacLean\\LucyEyeHazel_d.dds", 512, 512, 10, 77, chunks_512_bc16),
+    ]:
+        p_dds = os.path.join(char_asset_dir, fn_dds)
+        if not os.path.isfile(p_dds):
+            raise FileNotFoundError(f"Missing required v1.9.0 character texture: {p_dds}")
+        raw_dds = open(p_dds, "rb").read()
+        raw_mips_payload = raw_dds[148:]
+        expected_sz = sum(sz_u for _o, sz_u, _s, _e in ccdefs)
+        assert len(raw_mips_payload) == expected_sz, f"Unexpected mip payload size for {fn_dds}: {len(raw_mips_payload)} != {expected_sz}"
+        tex_records.append((dst_char_rel, cw0, ch0, cmips, cdxgi, ccdefs, raw_mips_payload))
 
     total_chunks = sum(len(r[5]) for r in tex_records)
     hdr_size = 24 + 24 * len(tex_records) + 24 * total_chunks
@@ -552,6 +623,13 @@ def extract_esm_templates() -> dict:
         (b"NPC_", 0x0018B5F7): "npc_preset_f1",
         (b"PACK", 0x00003641): "pack_stay_editor_loc",
         (b"PERK", 0x00178D54): "perk_piper",
+        (b"HDPT", 0x000CFB3F): "hdpt_head",
+        (b"HDPT", 0x000F9E23): "hdpt_hair",
+        (b"HDPT", 0x00186FC1): "hdpt_hairline",
+        (b"HDPT", 0x0014EC28): "hdpt_eyes",
+        (b"HDPT", 0x0004D0EC): "hdpt_lashes",
+        (b"HDPT", 0x000F159E): "hdpt_eyes_ao",
+        (b"HDPT", 0x0014EC22): "hdpt_eyes_wet",
     }
     found: dict = {}
 
@@ -866,32 +944,145 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
         ),
     )
 
-    # 7. NPC_: 0x01000820 (NPC_LucyMacLean)
-    # Built as a runtime CharGen World Actor (ACBS 0x00000037 -> bit 0x04 Is CharGen Face Preset enabled!)
-    # with SkinHeadFemaleYoung (0x000F7E65), slender athletic build (MWGT 0.68, 0.22, 0.10),
-    # 'On The Go' Ponytail (0x000F9E23 + 0x00186FC1), Deep Brown Hair (0x0019EE65), Brown Eyes (0x0014EC28),
-    # and custom Ella Purnell / Lucy MacLean facial bone & morph sculpt (large round expressive eyes,
-    # petite upturned nose, full pouty lips, high cheekbones, and narrow heart-shaped jaw/chin).
+    # 6b. TXST: 0x0100081A (SkinHeadLucyMacLean 2K) & 0x0100081E (EyesLucyHazel HD)
+    txst_head_subs = (
+        pack_zstr("EDID", "SkinHeadLucyMacLean")
+        + pack_sub("OBND", bytes.fromhex("f8ffe2ffecff07001e001400"))
+        + pack_zstr("TX00", r"Actors\Character\LucyMacLean\LucyHead_d.dds")
+        + pack_zstr("TX01", r"Actors\Character\LucyMacLean\LucyHead_n.dds")
+        + pack_zstr("TX04", r"Actors\Character\HumanCommon\BlankDetailmap.dds")
+        + pack_zstr("TX02", r"Actors\Character\BaseHumanFemale\BaseFemaleHeadWrinkles_n.DDS")
+        + pack_zstr("TX07", r"Actors\Character\LucyMacLean\LucyHead_s.dds")
+        + pack_sub("DNAM", bytes.fromhex("0200"))
+    )
+    txst_eyes_subs = (
+        pack_zstr("EDID", "EyesLucyHazel")
+        + pack_sub("OBND", bytes.fromhex("f8ffe2ffecff07001e001400"))
+        + pack_zstr("TX00", r"Actors\Character\LucyMacLean\LucyEyeHazel_d.dds")
+        + pack_zstr("TX01", r"Actors\Character\Eyes\EyeBrown_n.dds")
+        + pack_zstr("TX07", r"Actors\Character\Eyes\Eye_s.DDS")
+        + pack_sub("DNAM", bytes.fromhex("0000"))
+    )
+    grup_txst = pack_grup_top(
+        b"TXST",
+        pack_record("TXST", 0x0100081A, txst_head_subs)
+        + pack_record("TXST", 0x0100081E, txst_eyes_subs),
+    )
+
+    # 6c. HDPT: 0x01000816..0x01000819 & 0x0100081B..0x0100081D (3D Ella Purnell Head, Doe-Eyes & Vault 33 Curtain-Bang Hair)
+    def make_custom_hdpt(
+        new_fid: int,
+        edid: str,
+        full_name: str,
+        tpl_key: str,
+        modl_rel: str,
+        hnam_fids: list[int] | None = None,
+        tnam_fid: int | None = None,
+    ) -> bytes:
+        _, hd_fver, hd_v2, hd_raw = tpl[tpl_key]
+        subs = bytearray()
+        subs.extend(pack_zstr("EDID", edid))
+        wrote_hnam = False
+        wrote_tnam = False
+        sp_h = 0
+        while sp_h + 6 <= len(hd_raw):
+            st_h = hd_raw[sp_h : sp_h + 4].decode("ascii", "ignore")
+            ss_h = struct.unpack_from("<H", hd_raw, sp_h + 4)[0]
+            if st_h in ("EDID", "MODT"):
+                pass
+            elif st_h == "FULL":
+                subs.extend(pack_zstr("FULL", full_name))
+            elif st_h == "MODL":
+                subs.extend(pack_zstr("MODL", modl_rel))
+            elif st_h == "HNAM":
+                if not wrote_hnam:
+                    for hf in (hnam_fids or []):
+                        subs.extend(pack_sub("HNAM", struct.pack("<I", hf)))
+                    wrote_hnam = True
+            elif st_h == "TNAM":
+                if tnam_fid is not None:
+                    subs.extend(pack_sub("TNAM", struct.pack("<I", tnam_fid)))
+                    wrote_tnam = True
+            elif st_h == "RNAM":
+                if tnam_fid is not None and not wrote_tnam:
+                    subs.extend(pack_sub("TNAM", struct.pack("<I", tnam_fid)))
+                    wrote_tnam = True
+                subs.extend(pack_sub("RNAM", struct.pack("<I", 0x000A8026)))
+            else:
+                subs.extend(hd_raw[sp_h : sp_h + 6 + ss_h])
+            sp_h += 6 + ss_h
+        return pack_record("HDPT", new_fid, bytes(subs), fver=hd_fver, v2=hd_v2)
+
+    grup_hdpt = pack_grup_top(
+        b"HDPT",
+        make_custom_hdpt(
+            0x01000816,
+            "HDPT_LucyEyesAO",
+            "Lucy MacLean Ojos AO",
+            "hdpt_eyes_ao",
+            r"Actors\Character\LucyMacLean\LucyEyesAO.nif",
+        )
+        + make_custom_hdpt(
+            0x01000817,
+            "HDPT_LucyEyesWet",
+            "Lucy MacLean Ojos Brillo",
+            "hdpt_eyes_wet",
+            r"Actors\Character\LucyMacLean\LucyEyesWet.nif",
+        )
+        + make_custom_hdpt(
+            0x01000818,
+            "HDPT_LucyVault33Hair",
+            "Lucy MacLean Peinado Refugio 33",
+            "hdpt_hair",
+            r"Actors\Character\LucyMacLean\LucyVault33Hair.nif",
+            hnam_fids=[0x0100081D],
+        )
+        + make_custom_hdpt(
+            0x01000819,
+            "HDPT_LucyHead",
+            "Lucy MacLean Cabeza Esculpida 3D",
+            "hdpt_head",
+            r"Actors\Character\LucyMacLean\LucyHead.nif",
+            hnam_fids=[0x001D7F9F],
+            tnam_fid=0x0100081A,
+        )
+        + make_custom_hdpt(
+            0x0100081B,
+            "HDPT_LucyLashes",
+            "Lucy MacLean Pestañas",
+            "hdpt_lashes",
+            r"Actors\Character\LucyMacLean\LucyLashes.nif",
+        )
+        + make_custom_hdpt(
+            0x0100081C,
+            "HDPT_LucyEyes",
+            "Lucy MacLean Ojos Avellana",
+            "hdpt_eyes",
+            r"Actors\Character\LucyMacLean\LucyEyes.nif",
+            hnam_fids=[0x01000817, 0x01000816, 0x0100081B],
+            tnam_fid=0x0100081E,
+        )
+        + make_custom_hdpt(
+            0x0100081D,
+            "HDPT_LucyVault33Hairline",
+            "Lucy MacLean Línea Capilar Refugio 33",
+            "hdpt_hairline",
+            r"Actors\Character\LucyMacLean\LucyVault33Hairline.nif",
+        ),
+    )
+
+    # 7. NPC_: 0x01000820 (NPC_LucyMacLean — v1.9.3 Rediseño Facial 3D Ella Purnell, FaceGen Nativo 1024/1024/512)
     _, _, _, tina_raw = tpl["npc_tina"]
 
     face_morph_subs = bytearray()
-    # FTST: SkinHeadFemaleYoung (0x000F7E65)
-    face_morph_subs.extend(pack_sub("FTST", struct.pack("<I", 0x000F7E65)))
-    # QNAM: Warm fair Vault-dweller skin tone (0.97, 0.94, 0.93, 1.0)
-    face_morph_subs.extend(pack_sub("QNAM", struct.pack("<4f", 0.97, 0.94, 0.93, 1.0)))
+    # FTST: SkinHeadLucyMacLean (0x0100081A — textura FaceGen nativa 1024/1024/512)
+    face_morph_subs.extend(pack_sub("FTST", struct.pack("<I", 0x0100081A)))
+    # QNAM: Tono de piel cálido natural del Refugio 33 (0.945, 0.898, 0.888, 1.0) unificando rostro, cuello y manos
+    face_morph_subs.extend(pack_sub("QNAM", struct.pack("<4f", 0.945, 0.898, 0.888, 1.0)))
 
-    # MSDK / MSDV: Ella Purnell Morph Preset Sliders (Smooth skin, Wide eyes, Upper/Lower lids open, Pretty petite nose, Full Pout lips)
+    # MSDK / MSDV: Entrada neutra pura (CERO MPPT regionales para no sobreescribir LucyHead_d/n/s)
     lucy_msdk_pairs = [
-        (0x36EF3650, 1.00),   # Forehead: Smooth
-        (0x36EF3673, 1.00),   # Cheeks: Smooth
-        (0x36EF369A, 1.00),   # Neck: Smooth
-        (0x36EF34F2, 1.00),   # Eyes: Wide 1
-        (0x36EF35D7, 0.92),   # EyesUpprLidUp (opens upper eyelids wide)
-        (0x36EF35D9, -0.55),  # EyesLowLidDown (opens lower eyelids down for rounder eyes)
-        (0x36EF35D8, -0.45),  # EyesHoodThin (clean eyelid crease)
-        (0x36EF35F0, 1.00),   # Nose: Pretty 2
-        (0x36EF3562, 1.00),   # Mouth: Full Pout 1
-        (0x36EF353B, 0.85),   # Ears: Small 1
+        (0x36EF35D7, 0.00),
     ]
     face_morph_subs.extend(
         pack_sub("MSDK", struct.pack(f"<{len(lucy_msdk_pairs)}I", *[k for k, _ in lucy_msdk_pairs]))
@@ -900,68 +1091,36 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
         pack_sub("MSDV", struct.pack(f"<{len(lucy_msdk_pairs)}f", *[v for _, v in lucy_msdk_pairs]))
     )
 
-    # TETI / TEND: Clean Vault 33 Makeup (Arched Brows, Crisp Eyeliner & Waterline, Warm Rose Lips, Zero Blemishes)
+    # TETI / TEND: Desactiva ceja fina por defecto (1238) + entrada neutra 0% para no sobreescribir cejas ni maquillaje de LucyHead_d.dds
     lucy_tints = [
-        ((2, 1238), bytes.fromhex("00")),              # Thin Rounded (off)
-        ((2, 1246), bytes.fromhex("64")),              # Average Arched Brows (100%)
-        ((1, 1320), bytes.fromhex("385a1214003405")),  # Lipstick (natural warm rose)
-        ((1, 1862), bytes.fromhex("5a382f25002c07")),  # Eye Liner Waterline
-        ((1, 1860), bytes.fromhex("5a000000002007")),  # Eye Liner 6 (crisp dark lash liner)
-        ((1, 1310), bytes.fromhex("302b2c2f00ffff")),  # Eye Shadow 1 (subtle warm contour)
-        ((1, 1311), bytes.fromhex("18000000002007")),  # Lower Eye Shadow 1
-        ((1, 1718), bytes.fromhex("00ffffffffffff")),  # Lip Color base
+        ((2, 1238), bytes.fromhex("00")),
+        ((1, 1718), bytes.fromhex("00ffffffffffff")),
     ]
     for (t_type, t_idx), t_val in lucy_tints:
         face_morph_subs.extend(pack_sub("TETI", struct.pack("<HH", t_type, t_idx)))
         face_morph_subs.extend(pack_sub("TEND", t_val))
 
-    # MRSV: Head morph weights
-    face_morph_subs.extend(pack_sub("MRSV", bytes.fromhex("85ebd13e00000000000000000000000000000000")))
+    # MRSV: Pesos a cero
+    face_morph_subs.extend(pack_sub("MRSV", bytes(20)))
 
-    # FMRI / FMRS: Ella Purnell 3D Facial Bone Regions (pos_x, pos_y, pos_z, rot_x, rot_y, rot_z, scale_x, scale_y, scale_z)
+    # FMRI / FMRS: Transformación identidad para cargar *_faceBones.nif sin doble deformación
     lucy_fmrs_regions = [
-        (100016, (0.35, -0.35, -0.25,  0.00,  0.00, 0.15,  0.85,  0.85,  0.85)),  # Eyes (Large, round, expressive)
-        (100000, (-0.10, -0.20,  0.15,  0.22,  0.00, 0.00,  0.00,  0.00,  0.00)),  # Eyebrows - Full
-        (100001, (0.10, -0.30, -0.15,  0.00,  0.00, 0.00,  0.00,  0.00,  0.00)),   # Eyebrows - Inner
-        (100018, (0.00, -0.20,  0.25,  0.00,  0.00, 0.00,  0.25,  0.00,  0.00)),   # Eyebrows - Middle (Arched)
-        (100002, (0.15, -0.25, -0.10,  0.00,  0.00, 0.00,  0.00,  0.00,  0.00)),   # Eyebrows - Outer
-        (100024, (0.00, -0.45, -0.30,  0.00,  0.00, 0.00, -0.15,  0.00,  0.00)),   # Forehead
-        (100013, (-0.15, -0.10, -0.30,  0.00,  0.00, 0.00,  0.00,  0.00,  0.00)),  # Temples
-        (100003, (0.42,  0.12,  0.25,  0.00,  0.00, 0.00,  0.45,  0.00,  0.00)),   # Cheekbones (High & defined)
-        (100027, (-0.15,  0.05,  0.10,  0.00,  0.00, 0.00,  0.00,  0.00,  0.00)),  # Cheekbones - Back
-        (100004, (-0.20, -0.25,  0.10,  0.00,  0.00, 0.00, -0.15,  0.00,  0.00)),  # Cheeks
-        (100009, (0.00, -0.18,  0.08,  0.00,  0.00, 0.00, -0.42, -0.35, -0.35)),   # Nose - Full (Petite button nose)
-        (100017, (0.00, -0.25, -0.20, -0.12,  0.00, 0.00, -0.45,  0.00,  0.00)),   # Nose - Bridge (Slender)
-        (10063,  (0.00, -0.20,  0.05,  0.00,  0.00, 0.00, -0.30,  0.00,  0.00)),   # Nose - Ridge
-        (100019, (0.00, -0.22,  0.28, -0.18,  0.00, 0.00, -0.32,  0.00,  0.00)),   # Nose - Tip (Slightly upturned)
-        (100010, (-0.15, -0.20,  0.05,  0.00,  0.00, 0.00, -0.40,  0.00,  0.00)),  # Nostrils
-        (100020, (0.00,  0.22, -0.10,  0.00,  0.00, 0.00,  0.18,  0.25,  0.25)),   # Mouth - Full
-        (100022, (0.00,  0.18,  0.16,  0.00,  0.00, 0.00,  0.55,  0.00,  0.00)),   # Mouth - Top (Full upper lip)
-        (100023, (0.00,  0.16, -0.08,  0.00,  0.00, 0.00,  0.52,  0.00,  0.00)),   # Mouth - Bottom (Full lower lip)
-        (100021, (-0.12,  0.08,  0.25,  0.00,  0.00, 0.20,  0.00,  0.00,  0.00)),  # Mouth - Corners (Gentle smile)
-        (100014, (0.00,  0.14,  0.25, -0.15,  0.00, 0.00, -0.42,  0.00,  0.00)),   # Chin (Small heart-shaped chin)
-        (100011, (-0.48,  0.12, -0.15,  0.00,  0.00, 0.00, -0.45,  0.00,  0.00)),  # Jaw - Outer (Narrow delicate jaw)
-        (100012, (-0.40, -0.20, -0.10,  0.00,  0.00, 0.00, -0.35,  0.00,  0.00)),  # Jaw - Middle
-        (100025, (-0.25, -0.15,  0.15,  0.00,  0.00, 0.00, -0.25,  0.00,  0.00)),  # Face - Lower
-        (100026, (-0.40, -0.25,  0.10,  0.00,  0.00, 0.00, -0.40,  0.00,  0.00)),  # Jowls - Upper
-        (10062,  (-0.40, -0.25,  0.10,  0.00,  0.00, 0.00, -0.40,  0.00,  0.00)),  # Jowls - Lower
-        (100005, (-0.20, -0.15, -0.25,  0.00, -0.15, 0.00, -0.20,  0.00,  0.00)),  # Ears - Full
-        (100015, (-0.35,  0.00, -0.45,  0.00,  0.00, 0.00, -0.30,  0.00,  0.00)),  # Neck (Slender)
+        (100024, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
     ]
     for fmri_id, fmrs_vals in lucy_fmrs_regions:
         face_morph_subs.extend(pack_sub("FMRI", struct.pack("<I", fmri_id)))
         face_morph_subs.extend(pack_sub("FMRS", struct.pack("<9f", *fmrs_vals)))
 
     lucy_pnam_fids = [
-        0x000F9E23,  # HairFemale06 ('On The Go' Ponytail)
-        0x00186FC1,  # HairFemale06_Hairline
-        0x0014EC28,  # FemaleEyesHumanBrown (Ella Purnell warm brown eyes)
-        0x0004D0EC,  # FemaleEyesHumanLashes
-        0x000F159E,  # FemaleEyesHumanAO
-        0x0014EC22,  # FemaleEyesHumanWet
+        0x01000818,  # HDPT_LucyVault33Hair (Flequillo cortina + coleta ondulada + mechones)
+        0x0100081D,  # HDPT_LucyVault33Hairline
+        0x0100081C,  # HDPT_LucyEyes (Ojos grandes avellana esculpidos 3D)
+        0x0100081B,  # HDPT_LucyLashes
+        0x01000816,  # HDPT_LucyEyesAO
+        0x01000817,  # HDPT_LucyEyesWet
         0x0004D0E9,  # FemaleHeadHumanRearTEMP
         0x000CFB4E,  # FemaleMouthHumanoidDefault
-        0x000CFB3F,  # FemaleHeadHuman
+        0x01000819,  # HDPT_LucyHead (Cabeza 3D Ella Purnell)
     ]
     lucy_inv_items = [
         (0x00004822, 1),    # 10mm Pistol
@@ -1036,8 +1195,10 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
             lucy_subs.extend(pack_sub("AIDT", bytes(sv_n)))
         elif st_n == "PKID":
             if not wrote_pkid:
-                # 1) Wait Here when GlobLucyWaitMode == 1.0
-                # 2) Follow Player (defaultFollowPlayerPKG 0x00021E76) when GlobLucyWaitMode == 0.0
+                # 1) Wait at Sanctuary Hills when GlobLucyWaitMode == 2.0
+                # 2) Wait Here when GlobLucyWaitMode == 1.0
+                # 3) Follow Player (defaultFollowPlayerPKG 0x00021E76) when GlobLucyWaitMode == 0.0
+                lucy_subs.extend(pack_sub("PKID", struct.pack("<I", 0x01000831)))
                 lucy_subs.extend(pack_sub("PKID", struct.pack("<I", 0x01000830)))
                 lucy_subs.extend(pack_sub("PKID", struct.pack("<I", 0x00021E76)))
                 wrote_pkid = True
@@ -1052,6 +1213,22 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
                 for i_fid, i_cnt in lucy_inv_items:
                     lucy_subs.extend(pack_sub("CNTO", struct.pack("<II", i_fid, i_cnt)))
                 wrote_cnto = True
+        elif st_n == "KSIZ":
+            lucy_kwda_fids = [
+                0x000AD52A,  # playerCanStimpak (permite usar Estimulante [E] cuando cae abatida)
+                0x001D03E1,  # TeammateReadyWeapon_DO (desenfunda el arma junto al jugador)
+                0x00123DD4,  # VATSRestrictedTargetKeyword (evita apuntar a la compañera en VATS)
+                0x002049E5,  # NoRicochet (evita rebotes de bala del jugador)
+                0x001C776A,  # HasPipboyKeyword
+                0x0003D290,  # AnimArchetypeFriendly
+                0x000C866F,  # AnimFaceArchetypeFriendly (expresión facial amable del Refugio 33)
+            ]
+            lucy_subs.extend(pack_sub("KSIZ", struct.pack("<I", len(lucy_kwda_fids))))
+            lucy_subs.extend(
+                pack_sub("KWDA", struct.pack(f"<{len(lucy_kwda_fids)}I", *lucy_kwda_fids))
+            )
+        elif st_n == "KWDA":
+            pass
         elif st_n == "FULL":
             lucy_subs.extend(pack_zstr("FULL", "Lucy MacLean"))
             lucy_subs.extend(pack_zstr("SHRT", "Lucy"))
@@ -1098,9 +1275,12 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
     )
 
     # 9. PACK: 0x01000830 (PackLucyWaitHere — active when GlobLucyWaitMode == 1.0)
+    #          0x01000831 (PackLucySanctuaryHills — active when GlobLucyWaitMode == 2.0)
     _, pk_fver, pk_v2, raw_pack = tpl["pack_stay_editor_loc"]
     pack_wait_subs = bytearray()
     pack_wait_subs.extend(pack_zstr("EDID", "PackLucyWaitHere"))
+    pack_sanc_subs = bytearray()
+    pack_sanc_subs.extend(pack_zstr("EDID", "PackLucySanctuaryHills"))
     sp_pk = 0
     while sp_pk + 6 <= len(raw_pack):
         st_pk = raw_pack[sp_pk : sp_pk + 4].decode("ascii", "ignore")
@@ -1111,16 +1291,23 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
             pack_wait_subs.extend(raw_pack[sp_pk : sp_pk + 6 + ss_pk])
             # Add CTDA: GetGlobalValue(0x01000801 GlobLucyWaitMode) == 1.0
             pack_wait_subs.extend(pack_sub("CTDA", make_ctda_getglobalvalue(0x01000801, 1.0)))
+            pack_sanc_subs.extend(raw_pack[sp_pk : sp_pk + 6 + ss_pk])
+            # Add CTDA: GetGlobalValue(0x01000801 GlobLucyWaitMode) == 2.0
+            pack_sanc_subs.extend(pack_sub("CTDA", make_ctda_getglobalvalue(0x01000801, 2.0)))
         elif st_pk == "PLDT":
             # 0x0C = Current Location (stay right where ordered)
             pack_wait_subs.extend(pack_sub("PLDT", struct.pack("<4I", 0x0C, 0, 0, 0)))
+            # 0x00 = Near Reference (0x0001CA7E CodsworthTalkMarker in Sanctuary Hills, radius 300)
+            pack_sanc_subs.extend(pack_sub("PLDT", struct.pack("<4I", 0x00, 0x0001CA7E, 300, 0)))
         else:
             pack_wait_subs.extend(raw_pack[sp_pk : sp_pk + 6 + ss_pk])
+            pack_sanc_subs.extend(raw_pack[sp_pk : sp_pk + 6 + ss_pk])
         sp_pk += 6 + ss_pk
 
     grup_pack = pack_grup_top(
         b"PACK",
-        pack_record("PACK", 0x01000830, bytes(pack_wait_subs), fver=pk_fver, v2=pk_v2),
+        pack_record("PACK", 0x01000830, bytes(pack_wait_subs), fver=pk_fver, v2=pk_v2)
+        + pack_record("PACK", 0x01000831, bytes(pack_sanc_subs), fver=pk_fver, v2=pk_v2),
     )
 
     # 9b. PERK: 0x01000880 (CompLucyGoldenRulePerk — «La Regla de Oro (Refugio 33)»)
@@ -1205,8 +1392,9 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
             "4. Intercambiar equipo (Abrir inventario)",
             "5. Esperar aquí / Seguirme (Cambiar orden)",
             "6. Consultar estado de Afinidad y Ventaja «La Regla de Oro»",
-            "7. Despedir (Enviar a la explanada del Refugio 111)",
-            "8. Cerrar",
+            "7. Enviar a Sanctuary Hills (Esperar en Sanctuary)",
+            "8. Despedir (Enviar a la explanada del Refugio 111)",
+            "9. Cerrar",
         ],
     )
 
@@ -1296,9 +1484,86 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
         + pack_zstr("FULL", "Lucy MacLean — Compañera del Refugio 33")
         + pack_sub("DNAM", bytes.fromhex("110150000000000007000000"))
     )
+
+    # 10a. KYWD: 0x010008C0..0x010008C4 (Custom Lip-Sync Topic Keywords — TNAM=0x0B Dialogue Subtype)
+    def make_lip_kywd(fid: int, edid: str) -> bytes:
+        k_subs = (
+            pack_zstr("EDID", edid)
+            + pack_sub("CNAM", bytes.fromhex("ffffff00"))
+            + pack_sub("TNAM", struct.pack("<I", 0x0B))
+            + pack_zstr("FULL", " ")
+        )
+        return pack_record("KYWD", fid, k_subs)
+
+    grup_kywd = pack_grup_top(
+        b"KYWD",
+        make_lip_kywd(0x010008C0, "KywdLucyLipSyncDynamic")
+        + make_lip_kywd(0x010008C1, "KywdLucyLipSyncShort")
+        + make_lip_kywd(0x010008C2, "KywdLucyLipSyncLong")
+        + make_lip_kywd(0x010008C3, "KywdLucyLipSyncAlt")
+        + make_lip_kywd(0x010008C4, "KywdLucyLipSyncStop"),
+    )
+
+    def make_lip_branch_dial_and_info(
+        dlbr_fid: int,
+        dlbr_edid: str,
+        dial_fid: int,
+        dial_edid: str,
+        info_fid: int,
+        kywd_fid: int,
+    ) -> bytes:
+        dlbr_subs = (
+            pack_zstr("EDID", dlbr_edid)
+            + pack_sub("QNAM", struct.pack("<I", 0x01000800))
+            + pack_sub("TNAM", struct.pack("<I", 0))
+            + pack_sub("DNAM", struct.pack("<I", 1))
+            + pack_sub("SNAM", struct.pack("<I", dial_fid))
+        )
+        dlbr_r = pack_record("DLBR", dlbr_fid, dlbr_subs)
+        dial_subs = (
+            pack_zstr("EDID", dial_edid)
+            + pack_zstr("FULL", " ")
+            + pack_sub("PNAM", struct.pack("<f", 50.0))
+            + pack_sub("BNAM", struct.pack("<I", dlbr_fid))
+            + pack_sub("QNAM", struct.pack("<I", 0x01000800))
+            + pack_sub("KNAM", struct.pack("<I", kywd_fid))
+            + pack_sub("DATA", bytes([0x00, 0x00, 0x00, 0x00]))
+            + pack_sub("SNAM", b"CUST")
+            + pack_sub("TIFC", struct.pack("<I", 1))
+        )
+        dial_r = pack_record("DIAL", dial_fid, dial_subs)
+        # Fallout 4 (fver=131) requires a 20-byte TRDA subrecord (4B Emotion + 1B RespNum + 5B Flags + 2B Cam + 8B Alias=-1)
+        trda_bytes = bytes.fromhex("6f860c000100000000010000ffffffffffffffff")
+        # Speaker condition CTDA: GetIsID(0x01000820 / NPC_LucyMacLean) == 1.0
+        ctda_lucy = bytes.fromhex("001d000a0000803f4800b92620080001000000000000000000000000ffffffff")
+        info_subs = (
+            pack_sub("ENAM", bytes.fromhex("02000000"))
+            + pack_sub("TRDA", trda_bytes)
+            + pack_zstr("NAM1", "")
+            + pack_sub("NAM2", b"\x00")
+            + pack_sub("NAM3", b"\x00")
+            + pack_sub("NAM4", b"\x00")
+            + pack_sub("NAM9", bytes.fromhex("80569e67949fcf01"))
+            + pack_sub("CTDA", ctda_lucy)
+            + pack_sub("NAM0", b"\x00")
+            + pack_sub("INAM", struct.pack("<I", 1))
+        )
+        info_r = pack_record("INFO", info_fid, info_subs)
+        info_grup = b"GRUP" + struct.pack("<IIIII", 24 + len(info_r), dial_fid, 7, 0, 0) + info_r
+        return dlbr_r + dial_r + info_grup
+
+    q_dial_body = (
+        make_lip_branch_dial_and_info(0x010008DE, "LucyLipSyncBranchDyn", 0x010008E0, "TopicLucyLipSyncDynamic", 0x010008F0, 0x010008C0)
+        + make_lip_branch_dial_and_info(0x010008DB, "LucyLipSyncBranchShort", 0x010008E1, "TopicLucyLipSyncShort", 0x010008F1, 0x010008C1)
+        + make_lip_branch_dial_and_info(0x010008DC, "LucyLipSyncBranchLong", 0x010008E2, "TopicLucyLipSyncLong", 0x010008F2, 0x010008C2)
+        + make_lip_branch_dial_and_info(0x010008DD, "LucyLipSyncBranchAlt", 0x010008E3, "TopicLucyLipSyncAlt", 0x010008F3, 0x010008C3)
+        + make_lip_branch_dial_and_info(0x010008DF, "LucyLipSyncBranchStop", 0x010008E4, "TopicLucyLipSyncStop", 0x010008F4, 0x010008C4)
+    )
+    q_child_grup = b"GRUP" + struct.pack("<IIIII", 24 + len(q_dial_body), 0x01000800, 10, 0, 0) + q_dial_body
+
     grup_qust = pack_grup_top(
         b"QUST",
-        pack_record("QUST", 0x01000800, q_subs),
+        pack_record("QUST", 0x01000800, q_subs) + q_child_grup,
     )
 
     # 11. WRLD: 0x0000003C (Commonwealth) -> Persistent Cell 0x00018AA2 -> ACHR 0x01000821 (LucyMacLeanRef)
@@ -1323,11 +1588,11 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
         sp += 6 + ss
     wrld_3c_rec = pack_record("WRLD", 0x0000003C, bytes(wrld_3c_subs))
 
-    # Persistent ACHR 0x01000821 (LucyMacLeanRef) placed right by the Vault 111 Surface Control Stand (~12.5m off the elevator platform)!
+    # Persistent ACHR 0x01000821 (LucyMacLeanRef) placed on the flat open Vault 111 esplanade right in front of the elevator platform
     lucy_achr_subs = (
         pack_zstr("EDID", "LucyMacLeanRef")
         + pack_sub("NAME", struct.pack("<I", 0x01000820))
-        + pack_sub("DATA", struct.pack("<6f", -88200.0, 91217.0, 9003.0, 0.0, 0.0, 3.78))
+        + pack_sub("DATA", struct.pack("<6f", -88530.0, 90897.0, 8958.9, 0.0, 0.0, 3.49))
     )
     ext_refs = pack_record("ACHR", 0x01000821, lucy_achr_subs, flags=0x00000400)
 
@@ -1343,11 +1608,11 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
         s_subs = (
             pack_zstr("EDID", edid)
             + pack_sub("CNAM", bytes.fromhex("0a54ef1e"))
-            + pack_sub("GNAM", struct.pack("<I", 0x001275CA))  # AudioCategoryUIHolotape (plays in world & during menus)
+            + pack_sub("GNAM", struct.pack("<I", 0x00238B2E))  # AudioCategorySFXNoPausing (nunca se pausa en menús ni cuadros de diálogo)
             + anam_subs
-            + pack_sub("ONAM", struct.pack("<I", 0x000B4246))  # SOMStereoRad03000
+            + pack_sub("ONAM", struct.pack("<I", 0x000D78B8))  # SOMStereo_verb (estéreo 2D nítido sin atenuación)
             + pack_sub("LNAM", bytes.fromhex("00000000"))
-            + pack_sub("BNAM", bytes.fromhex("000000006400"))
+            + pack_sub("BNAM", bytes.fromhex("000080000000"))  # Prioridad 128, 0 dB atenuación
         )
         return pack_record("SNDR", new_fid, s_subs)
 
@@ -1367,11 +1632,41 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
         make_lucy_soun_rec(soun_fid, f"SOUN_Lucy_{ev_name}", sndr_fid)
         for ev_name, sndr_fid, soun_fid in LUCY_BARK_EVENT_DEFS
     )
+
+    # Descriptores de señal en streaming para Lip-Sync IA y órdenes desde el Chat HUD
+    def make_lucy_signal_sndr(fid: int, edid: str, rel_wav: str) -> bytes:
+        sig_subs = (
+            pack_zstr("EDID", edid)
+            + pack_sub("CNAM", bytes.fromhex("0a54ef1e"))
+            + pack_sub("GNAM", struct.pack("<I", 0x000172A1))
+            + pack_zstr("ANAM", rel_wav)
+            + pack_sub("ONAM", struct.pack("<I", 0x000D78B8))
+            + pack_sub("LNAM", bytes.fromhex("00000000"))
+            + pack_sub("BNAM", bytes.fromhex("00008000b004"))
+        )
+        return pack_record("SNDR", fid, sig_subs)
+
+    sndr_records_bytes += (
+        make_lucy_signal_sndr(0x010008D0, "SNDR_Lucy_AILipTrigger", r"Data\Sound\FX\LucyCompanionFO4\ai_lip_active.wav")
+        + make_lucy_signal_sndr(0x010008D1, "SNDR_Lucy_CmdWait", r"Data\Sound\FX\LucyCompanionFO4\cmd_wait.wav")
+        + make_lucy_signal_sndr(0x010008D2, "SNDR_Lucy_CmdFollow", r"Data\Sound\FX\LucyCompanionFO4\cmd_follow.wav")
+        + make_lucy_signal_sndr(0x010008D3, "SNDR_Lucy_CmdSanctuary", r"Data\Sound\FX\LucyCompanionFO4\cmd_sanctuary.wav")
+    )
+    soun_records_bytes += (
+        make_lucy_soun_rec(0x010008D5, "SOUN_Lucy_AILipTrigger", 0x010008D0)
+        + make_lucy_soun_rec(0x010008D6, "SOUN_Lucy_CmdWait", 0x010008D1)
+        + make_lucy_soun_rec(0x010008D7, "SOUN_Lucy_CmdFollow", 0x010008D2)
+        + make_lucy_soun_rec(0x010008D8, "SOUN_Lucy_CmdSanctuary", 0x010008D3)
+    )
+
     grup_sndr = pack_grup_top(b"SNDR", sndr_records_bytes)
     grup_soun = pack_grup_top(b"SOUN", soun_records_bytes)
 
     all_grups = (
-        grup_glob
+        grup_kywd
+        + grup_glob
+        + grup_txst
+        + grup_hdpt
         + grup_mgef
         + grup_mswp
         + grup_arma
@@ -1458,6 +1753,35 @@ def main() -> None:
             ba2_files[ba2_key] = src_pex
             print(f"  [Script] Packaged: {fn}")
 
+    char_mesh_dir = os.path.join(THIS_DIR, "assets", "character")
+    nif_cnt = 0
+    for fn in sorted(os.listdir(char_mesh_dir)):
+        if fn.lower().endswith(".nif"):
+            ba2_files[f"meshes\\actors\\character\\lucymaclean\\{fn.lower()}"] = os.path.join(char_mesh_dir, fn)
+            nif_cnt += 1
+    assert nif_cnt == 14, f"Expected 14 custom v1.9.0 character NIF meshes in {char_mesh_dir}, got {nif_cnt}"
+    print(f"  [3D Character Meshes] Packaged {nif_cnt} sculpted Ella Purnell / Vault 33 NIFs into Main.ba2.")
+
+    # Nota: Los archivos .fuz de sincronización labial (000008F0_1.fuz .. 000008F4_1.fuz) se distribuyen SOLO como archivos sueltos
+    # en Sound/Voice/LucyCompanionFO4.esp/NPCFTinaDeLuca/ (nunca dentro del .ba2) para que BSResource::Archive2 no oculte las actualizaciones en vivo.
+    lip_fuz_dir = os.path.join(THIS_DIR, "bridge", "lip_fuz")
+    loose_voice_dir = os.path.join(FO4_DATA_DIR, "Sound", "Voice", "LucyCompanionFO4.esp", "NPCFTinaDeLuca")
+    if INSTALL_TO_FO4_DATA:
+        os.makedirs(loose_voice_dir, exist_ok=True)
+        for info_hex, fuz_fn in (
+            ("000008F0_1.fuz", "lip_silent.fuz"),
+            ("000008F1_1.fuz", "lip_silent.fuz"),
+            ("000008F2_1.fuz", "lip_silent.fuz"),
+            ("000008F3_1.fuz", "lip_silent.fuz"),
+            ("000008F4_1.fuz", "lip_silent.fuz"),
+        ):
+            fuz_p = os.path.join(lip_fuz_dir, fuz_fn)
+            if os.path.isfile(fuz_p):
+                try:
+                    shutil.copyfile(fuz_p, os.path.join(loose_voice_dir, info_hex))
+                except OSError:
+                    pass
+
     tpl = extract_esm_templates()
     staged_esp = os.path.join(BUILD_OUT_DIR, ESP_NAME)
     staged_ba2 = os.path.join(BUILD_OUT_DIR, BA2_NAME)
@@ -1468,6 +1792,7 @@ def main() -> None:
     build_vault33_textures_ba2(staged_tex_ba2)
 
     if INSTALL_TO_FO4_DATA:
+        installed_main_ba2 = False
         for src_f, dst_name in [
             (staged_esp, ESP_NAME),
             (staged_ba2, BA2_NAME),
@@ -1479,8 +1804,20 @@ def main() -> None:
             try:
                 shutil.copyfile(src_f, dst_f)
                 print(f"  [Installed to Fallout 4\\Data] {dst_name}")
+                if dst_name == BA2_NAME:
+                    installed_main_ba2 = True
             except PermissionError:
                 print(f"  [Notice] {dst_name} is currently in use by Fallout 4.")
+        if installed_main_ba2:
+            scripts_dir = os.path.join(FO4_DATA_DIR, "Scripts")
+            if os.path.isdir(scripts_dir):
+                for fn in os.listdir(scripts_dir):
+                    if fn.lower().startswith("lucy") and fn.lower().endswith(".pex"):
+                        try:
+                            os.remove(os.path.join(scripts_dir, fn))
+                            print(f"  [Cleaned loose script] Scripts\\{fn}")
+                        except OSError:
+                            pass
         enable_plugin_in_appdata()
 
     print("\n'Lucy MacLean — Vault 33 Generative AI Companion' built successfully in lucy_companion_fo4/build_out/!")

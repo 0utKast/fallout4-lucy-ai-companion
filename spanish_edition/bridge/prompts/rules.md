@@ -7,7 +7,7 @@ Responde **únicamente** con un objeto JSON válido, poniendo `"say"` **en prime
 
 ```json
 {
-  "say": "Línea hablada en español natural (1-2 frases cortas, o 2-4 frases en el chat con el jugador)",
+  "say": "Línea hablada en español natural (1 sola frase corta y directa de máximo 15 palabras en exploración, o 1-3 frases en el chat con el jugador)",
   "action": "follow | guard | attack | retreat | heal_player | inspect | idle",
   "target": "",
   "mood": "cheerful | polite_shock | determined | curious | compassionate | scandalized | optimistic"

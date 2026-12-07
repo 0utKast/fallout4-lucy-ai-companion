@@ -7,9 +7,15 @@ Event OnLoad()
 EndEvent
 
 Event OnActivate(ObjectReference akActionRef)
-    if akActionRef == Game.GetPlayer() && !Self.IsInCombat()
+    if akActionRef == Game.GetPlayer()
         LucyCompanionSensorScript kSensor = LucyQuest as LucyCompanionSensorScript
-        if kSensor != None
+        if Self.IsBleedingOut()
+            if kSensor != None
+                kSensor.OnLucyBleedoutActivated()
+            endif
+            return
+        endif
+        if !Self.IsInCombat() && kSensor != None
             kSensor.OnLucyActivated()
         endif
     endif
@@ -23,20 +29,12 @@ Event OnCombatStateChanged(Actor akTarget, int aeCombatState)
         Self.StopCombatAlarm()
         return
     endif
-    LucyCompanionSensorScript kSensor = LucyQuest as LucyCompanionSensorScript
-    if kSensor != None
-        if aeCombatState == 1
-            kSensor.TriggerSnapshot("combat_start")
-        elseif aeCombatState == 0
-            kSensor.TriggerSnapshot("combat_end")
-        endif
-    endif
 EndEvent
 
 Event OnEnterBleedout()
     Self.IgnoreFriendlyHits(true)
     LucyCompanionSensorScript kSensor = LucyQuest as LucyCompanionSensorScript
     if kSensor != None
-        kSensor.TriggerSnapshot("companion_hurt")
+        kSensor.NotifyLucyEnteredBleedout()
     endif
 EndEvent

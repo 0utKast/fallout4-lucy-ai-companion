@@ -7,7 +7,7 @@ Respond with **nothing except** a valid JSON object, putting `"say"` **FIRST**:
 
 ```json
 {
-  "say": "In-character spoken line in American English (1-2 short sentences, or 2-4 sentences in player_chat)",
+  "say": "In-character spoken line in American English (1 short, punchy sentence max 15 words during exploration, or 1-3 sentences in player_chat)",
   "action": "follow | guard | attack | retreat | heal_player | inspect | idle",
   "target": "",
   "mood": "cheerful | polite_shock | determined | curious | compassionate | scandalized | optimistic"
