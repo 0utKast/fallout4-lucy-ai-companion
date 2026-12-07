@@ -202,7 +202,8 @@ def compile_papyrus_scripts() -> None:
         if _prepare_papyrus_x86_runtime(rt_dir):
             env["PATH"] = rt_dir + os.pathsep + env.get("PATH", "")
         subprocess.run(cmd, check=True, env=env)
-    print("[Papyrus] Compiled 6 scripts into papyrus_out/.")
+    pex_count = sum(1 for fn in os.listdir(PAPYRUS_OUT_DIR) if fn.endswith(".pex"))
+    print(f"[Papyrus] Compiled {pex_count} scripts into papyrus_out/.")
 
 
 def build_voice_xwm_files() -> tuple[dict[str, str], dict[str, list[str]]]:
@@ -1483,7 +1484,19 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
         + pack_sub("VMAD", q_vmad)
         + pack_zstr("FULL", "Lucy MacLean — Compañera del Refugio 33")
         + pack_sub("DNAM", bytes.fromhex("110150000000000007000000"))
+        + pack_sub("NEXT", b"")
     )
+
+    vq_vmad = build_simple_vmad("LucyVoiceDriverScript")
+    vq_subs = (
+        pack_zstr("EDID", "LucyVoiceDriverQuest")
+        + pack_sub("VMAD", vq_vmad)
+        + pack_zstr("FULL", "Lucy MacLean — Controlador Dedicado de Voz 3D")
+        + pack_sub("DNAM", bytes.fromhex("010150000000000007000000"))
+        + pack_sub("NEXT", b"")
+        + pack_sub("ANAM", struct.pack("<I", 0))
+    )
+    voice_qust_rec = pack_record("QUST", 0x01000805, vq_subs)
 
     # 10a. KYWD: 0x010008C0..0x010008C4 (Custom Lip-Sync Topic Keywords — TNAM=0x0B Dialogue Subtype)
     def make_lip_kywd(fid: int, edid: str) -> bytes:
@@ -1563,7 +1576,7 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
 
     grup_qust = pack_grup_top(
         b"QUST",
-        pack_record("QUST", 0x01000800, q_subs) + q_child_grup,
+        pack_record("QUST", 0x01000800, q_subs) + q_child_grup + voice_qust_rec,
     )
 
     # 11. WRLD: 0x0000003C (Commonwealth) -> Persistent Cell 0x00018AA2 -> ACHR 0x01000821 (LucyMacLeanRef)

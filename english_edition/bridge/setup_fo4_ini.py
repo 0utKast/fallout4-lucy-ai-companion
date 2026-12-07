@@ -8,6 +8,78 @@ from pathlib import Path
 import re
 
 
+def discover_my_games_roots() -> list[Path]:
+    """Discovers My Games directories across default, OneDrive, and Windows Registry 'Personal' Documents folders."""
+    candidates: list[Path] = []
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as key:
+            personal_val, _ = winreg.QueryValueEx(key, "Personal")
+            if personal_val:
+                expanded = Path(os.path.expandvars(str(personal_val)))
+                candidates.append(expanded / "My Games")
+    except Exception:
+        pass
+
+    home = Path.home()
+    candidates.extend([
+        home / "Documents" / "My Games",
+        home / "OneDrive" / "Documents" / "My Games",
+    ])
+
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for p in candidates:
+        try:
+            key_str = str(p.resolve()).lower()
+        except Exception:
+            key_str = str(p).lower()
+        if key_str not in seen:
+            seen.add(key_str)
+            unique.append(p)
+    return unique
+
+
+def discover_mo2_instance_dirs() -> list[Path]:
+    """Discovers Mod Organizer 2 instance directories (profiles / overwrite) for Fallout 4."""
+    dirs: list[Path] = []
+    for env_key in ("LOCALAPPDATA", "APPDATA"):
+        val = os.environ.get(env_key)
+        if val:
+            dirs.append(Path(val) / "ModOrganizer" / "Fallout 4")
+            dirs.append(Path(val) / "ModOrganizer" / "Fallout4")
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Mod Organizer Team\Mod Organizer",
+        ) as key:
+            cur_inst, _ = winreg.QueryValueEx(key, "CurrentInstance")
+            if cur_inst:
+                inst_p = Path(str(cur_inst).replace("/", "\\"))
+                if inst_p.is_dir():
+                    dirs.insert(0, inst_p)
+    except Exception:
+        pass
+
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for d in dirs:
+        try:
+            ks = str(d.resolve()).lower()
+        except Exception:
+            ks = str(d).lower()
+        if ks not in seen:
+            seen.add(ks)
+            unique.append(d)
+    return unique
+
+
 def _enable_papyrus_in_file(custom_ini: Path) -> None:
     cfg = configparser.ConfigParser(strict=False, interpolation=None)
     cfg.optionxform = str  # preserve case
@@ -61,7 +133,7 @@ def _enable_papyrus_in_file(custom_ini: Path) -> None:
             with custom_ini.open("w", encoding="utf-8") as f:
                 cfg.write(f, space_around_delimiters=False)
             print(
-                f"[INI] Enabled Papyrus logging, Loose File Archive Invalidation, bAlwaysActive=1 & bPauseOnAltTab=0 in {custom_ini}",
+                f"[INI] Enabled Papyrus logging, bAlwaysActive=1 & bPauseOnAltTab=0 (no menu pause on F8 Chat HUD) in {custom_ini}",
                 flush=True,
             )
         except OSError as e:
@@ -71,7 +143,7 @@ def _enable_papyrus_in_file(custom_ini: Path) -> None:
             )
     else:
         print(
-            f"[INI] Papyrus logging, Archive Invalidation, bAlwaysActive=1 & bPauseOnAltTab=0 already active in {custom_ini}",
+            f"[INI] Papyrus logging, bAlwaysActive=1 & bPauseOnAltTab=0 already active in {custom_ini}",
             flush=True,
         )
 
@@ -83,18 +155,31 @@ def _ensure_borderless_in_prefs(prefs_ini: Path) -> None:
         raw = prefs_ini.read_text(encoding="utf-8")
         enc = "utf-8"
     except Exception:
-        raw = prefs_ini.read_text(encoding="latin-1")
-        enc = "latin-1"
+        try:
+            raw = prefs_ini.read_text(encoding="latin-1")
+            enc = "latin-1"
+        except Exception:
+            return
 
     new_raw = re.sub(r"(?im)^(\s*bBorderless\s*=\s*)0\s*$", r"\g<1>1", raw)
     new_raw = re.sub(r"(?im)^(\s*bFull Screen\s*=\s*)1\s*$", r"\g<1>0", new_raw)
 
     if new_raw != raw:
-        prefs_ini.write_text(new_raw, encoding=enc)
-        print(
-            f"[INI] Enabled Borderless Fullscreen (bBorderless=1, bFull Screen=0) in {prefs_ini} for Seamless In-Game HUD Overlay.",
-            flush=True,
-        )
+        try:
+            try:
+                os.chmod(prefs_ini, 0o666)
+            except OSError:
+                pass
+            prefs_ini.write_text(new_raw, encoding=enc)
+            print(
+                f"[INI] Enabled Borderless Fullscreen (bBorderless=1, bFull Screen=0) in {prefs_ini} for Seamless In-Game HUD Overlay.",
+                flush=True,
+            )
+        except OSError as e:
+            print(
+                f"[INI] Note: {prefs_ini} is Read-Only ({e}); continuing with existing display settings.",
+                flush=True,
+            )
     else:
         print(
             f"[INI] Borderless Fullscreen already active in {prefs_ini} (In-Game HUD Overlay ready).",
@@ -103,8 +188,7 @@ def _ensure_borderless_in_prefs(prefs_ini: Path) -> None:
 
 
 def ensure_papyrus_trace() -> None:
-    home = Path.home()
-    doc_roots = [home / "Documents" / "My Games", home / "OneDrive" / "Documents" / "My Games"]
+    doc_roots = discover_my_games_roots()
     found_any = False
 
     for root in doc_roots:
@@ -121,14 +205,8 @@ def ensure_papyrus_trace() -> None:
                     _ensure_borderless_in_prefs(ini_dir / "Fallout4Prefs.ini")
 
     # Also auto-configure Mod Organizer 2 profile-specific INIs if present
-    mo2_roots: list[Path] = []
-    for env_key in ("LOCALAPPDATA", "APPDATA"):
-        val = os.environ.get(env_key)
-        if val:
-            mo2_roots.append(Path(val) / "ModOrganizer" / "Fallout 4" / "profiles")
-            mo2_roots.append(Path(val) / "ModOrganizer" / "Fallout4" / "profiles")
-
-    for prof_root in mo2_roots:
+    for inst_dir in discover_mo2_instance_dirs():
+        prof_root = inst_dir / "profiles"
         if prof_root.is_dir():
             for prof_dir in sorted(prof_root.iterdir()):
                 if prof_dir.is_dir():

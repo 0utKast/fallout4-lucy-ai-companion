@@ -68,6 +68,25 @@ def _use_fast_lip(trace) -> bool:
     return bool(trace is not None and getattr(trace, "event", "") in _FAST_LIP_EVENTS)
 
 
+def _use_waveform_lip(trace) -> bool:
+    """Determina si usar `.lip` rápido por forma de onda en Python en lugar de FaceFXWrapper/LipGenerator.
+
+    Siempre True para combate/daño; para diálogo narrativo obedece `lip_sync_mode` en companion.ini:
+      - chat_only (por defecto): LipGenerator solo para `player_chat`; forma de onda instantánea en comentarios ambientales
+      - waveform: forma de onda instantánea en todo diálogo incluido `player_chat`
+      - non_combat: LipGenerator para todo diálogo (chat + comentarios ambientales)
+    """
+    if _use_fast_lip(trace):
+        return True
+    mode = personas.lip_sync_mode() if hasattr(personas, "lip_sync_mode") else "chat_only"
+    if mode == "waveform":
+        return True
+    if mode == "non_combat":
+        return False
+    ev = str(getattr(trace, "event", "") or "").strip() if trace is not None else ""
+    return ev != "player_chat"
+
+
 def _is_kobold_tts_timeout(exc: BaseException) -> bool:
     reason = getattr(exc, "reason", None)
     for item in (exc, reason):
@@ -590,6 +609,77 @@ def _scale_wav_bytes(wav_bytes: bytes, gain: float) -> bytes:
     return wav_bytes[:d0] + samples.tobytes() + wav_bytes[d1:]
 
 
+def _boost_wav_for_3d_distance(
+    wav_bytes: bytes,
+    distance_m: float,
+    volume: float = 0.80,
+) -> tuple[bytes, float]:
+    """Aplica refuerzo lineal seguro ante clipping por encima de 5 m para reproducción 3D del motor.
+
+    Mantiene intactos el diálogo cercano (<= 5 m) y ondas casi silenciosas (peak < 80).
+    """
+    try:
+        d = max(0.0, float(distance_m))
+    except (TypeError, ValueError):
+        d = 2.0
+    if d <= 5.0:
+        return wav_bytes, 1.0
+    parsed = _parse_wav_pcm16(wav_bytes)
+    if parsed is None:
+        return wav_bytes, 1.0
+    pcm16, channels, sr = parsed
+    if len(pcm16) < 2:
+        return wav_bytes, 1.0
+
+    t = min(1.0, (d - 5.0) / 19.0)
+    desired_gain = 1.0 + 1.50 * t
+    max_safe_peak = 26500.0
+
+    if np is not None:
+        arr = np.frombuffer(pcm16, dtype="<i2").astype(np.float64)
+        if arr.size == 0:
+            return wav_bytes, 1.0
+        peak = float(np.max(np.abs(arr)))
+        if peak < 80.0:
+            return wav_bytes, 1.0
+        gain = min(desired_gain, max_safe_peak / peak)
+        if gain <= 1.03:
+            return wav_bytes, 1.0
+        out_i16 = np.clip(np.rint(arr * gain), -32768, 32767).astype("<i2")
+        out_pcm = out_i16.tobytes()
+    else:
+        samples = array("h")
+        samples.frombytes(pcm16)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        n = len(samples)
+        if n == 0:
+            return wav_bytes, 1.0
+        peak = 0
+        for s in samples:
+            a = -s if s < 0 else s
+            if a > peak:
+                peak = a
+        if peak < 80:
+            return wav_bytes, 1.0
+        gain = min(desired_gain, max_safe_peak / float(peak))
+        if gain <= 1.03:
+            return wav_bytes, 1.0
+        out_arr = array("h", [0]) * n
+        for i, s in enumerate(samples):
+            iv = int(round(float(s) * gain))
+            out_arr[i] = 32767 if iv > 32767 else (-32768 if iv < -32768 else iv)
+        if sys.byteorder != "little":
+            out_arr.byteswap()
+        out_pcm = out_arr.tobytes()
+
+    block_align = channels * 2
+    header = b"RIFF" + struct.pack("<I", 36 + len(out_pcm)) + b"WAVE"
+    header += b"fmt " + struct.pack("<IHHIIHH", 16, 1, channels, sr, sr * block_align, block_align, 16)
+    header += b"data" + struct.pack("<I", len(out_pcm))
+    return header + out_pcm, round(gain, 2)
+
+
 class LocalVoice:
     def __init__(self, enabled: bool | None = None, voice_name: str | None = None):
         cfg = personas.current()
@@ -621,6 +711,8 @@ class LocalVoice:
         self._currently_playing = False
         self._last_spoke_at = 0.0
         self._active_wav_buf = None
+        self._watch_late_ack_in_2d: bool = False
+        self._watch_late_ack_ctx: tuple | None = None
         self._synth_worker_started = False
         self._play_worker_started = False
         self._kobold_tts_down_until: float = 0.0
@@ -752,11 +844,41 @@ class LocalVoice:
             return True
         return (time.monotonic() - self._last_spoke_at) < cooldown_s
 
+    def fuz_deny_reason(self, distance_m: float = 2.0) -> str:
+        if self.lip_driver is None:
+            return "no_lip_driver"
+        return self.lip_driver.fuz_deny_reason(distance_m=distance_m)
+
     def can_use_ingame_fuz_audio(self, distance_m: float = 2.0) -> bool:
         """Devuelve True si el audio 3D nativo `.fuz` (`xWMAEncode.exe` + `.lip`) está activo y listo."""
         if self.lip_driver is None:
             return False
         return self.lip_driver.can_use_ingame_fuz_audio(distance_m=distance_m)
+
+    def _strict_3d_only_active(self) -> bool:
+        """True cuando el modo 3D FUZ está activo, xWMAEncode disponible y el respaldo 2D desactivado."""
+        return bool(
+            personas.ingame_fuz_audio_enabled()
+            and not personas.allow_2d_voice_fallback()
+            and self.lip_driver is not None
+            and self.lip_driver.has_xwma_encoder()
+        )
+
+    def _wait_for_menu_exit_for_3d(self, max_wait_s: float = 15.0) -> bool:
+        """Espera brevemente en modo Estricto 3D mientras el jugador cierra saqueo/comercio/Pip-Boy."""
+        if self.lip_driver is None or not hasattr(self.lip_driver, "is_in_menu_active"):
+            return False
+        deadline = time.monotonic() + max(0.05, float(max_wait_s))
+        while time.monotonic() < deadline:
+            if self._interrupt_event.is_set() or not self._synth_queue.empty():
+                return False
+            if not self.lip_driver.is_in_menu_active():
+                return True
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                break
+            time.sleep(min(0.15, rem))
+        return not self.lip_driver.is_in_menu_active() and not self._interrupt_event.is_set() and self._synth_queue.empty()
 
     def _wait_ingame_fuz_playback(self, dur_s: float) -> None:
         """Espera a que `akComp.Say()` en Fallout 4 termine de reproducir el `.fuz` 3D (`XWMA` + `.lip`)."""
@@ -780,11 +902,12 @@ class LocalVoice:
         if not bi or bi.get("_diag_emitted"):
             return
         bi["_diag_emitted"] = True
+        lip_cfg = personas.lip_sync_mode() if hasattr(personas, "lip_sync_mode") else "chat_only"
         diag_log.emit(
             "9.FUZ_BUILD",
             (
                 f"clause={clause_idx}/{clause_total} build_ms={bi.get('build_ms', 0)} "
-                f"lip_mode={bi.get('lip_mode', '?')} xwm_ok={bi.get('xwm_ok', False)} "
+                f"lip_mode={bi.get('lip_mode', '?')} lip_cfg={lip_cfg} xwm_ok={bi.get('xwm_ok', False)} "
                 f"fuz_bytes={bi.get('fuz_bytes', 0)}"
             ),
             trace=trace,
@@ -826,7 +949,7 @@ class LocalVoice:
                 text=clause_txt,
                 prefer_true_fuz=prefer_fuz,
                 prebuilt_payload=prebuilt,
-                fast_lip=_use_fast_lip(trace),
+                fast_lip=_use_waveform_lip(trace),
             )
             if trace is not None:
                 bi = getattr(self.lip_driver, "last_build_info", None) or {}
@@ -852,19 +975,30 @@ class LocalVoice:
                 clause_total=clause_total,
             )
         else:
-            if trace is not None:
-                diag_log.emit(
-                    "11.PLAY_START",
-                    (
-                        f"mode=2D_DIRECT ack_ok=None ack_wait_ms=0 slot=None ack_seq=None "
-                        f"dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}"
-                    ),
-                    trace=trace,
-                )
-            bi_2d = (getattr(self.lip_driver, "last_build_info", None) or {}) if self.lip_driver is not None else {}
-            if bi_2d.get("staged_ok", True):
-                self._sleep_for_lipsync_lead_in()
-            self._play_wav_interruptible(wav_bytes)
+            if self._strict_3d_only_active():
+                if trace is not None:
+                    diag_log.emit(
+                        "11.PLAY_START",
+                        (
+                            f"mode=SKIPPED_STRICT_3D reason=2d_fallback_disabled "
+                            f"dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}"
+                        ),
+                        trace=trace,
+                    )
+            else:
+                if trace is not None:
+                    diag_log.emit(
+                        "11.PLAY_START",
+                        (
+                            f"mode=2D_DIRECT ack_ok=None ack_wait_ms=0 slot=None ack_seq=None "
+                            f"dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}"
+                        ),
+                        trace=trace,
+                    )
+                bi_2d = (getattr(self.lip_driver, "last_build_info", None) or {}) if self.lip_driver is not None else {}
+                if bi_2d.get("staged_ok", True):
+                    self._sleep_for_lipsync_lead_in()
+                self._play_wav_interruptible(wav_bytes)
         if trace is not None:
             play_ms = int(round((time.monotonic() - t_play0) * 1000.0))
             diag_log.emit(
@@ -882,7 +1016,7 @@ class LocalVoice:
         clause_idx: int = 1,
         clause_total: int = 1,
     ) -> None:
-        """Espera brevemente `[LUCY_SAY_ACK]` de Papyrus; si un menú o escena lo bloquea, desarma `.fuz` y reproduce en 2D."""
+        """Espera brevemente `[LUCY_SAY_ACK]` de Papyrus; si un menú o escena lo bloquea, desarma `.fuz` y reproduce en 2D (o reintenta/omite en modo 3D estricto)."""
         if dur_s <= 0.0:
             return
         t0 = time.monotonic()
@@ -890,11 +1024,7 @@ class LocalVoice:
         ack_ok = False
         next_slot: int | None = None
         try:
-            ack_timeout = (
-                min(2.60, max(1.65, dur_s + 0.25))
-                if clause_idx > 1
-                else min(2.20, max(1.35, dur_s + 0.15))
-            )
+            ack_timeout = 2.80 if clause_idx > 1 else 2.50
             if self.lip_driver is not None:
                 ack_ok, next_slot = self.lip_driver.wait_for_say_ack_slot(ack_timeout, self._interrupt_event)
             t_ack = time.monotonic()
@@ -915,45 +1045,141 @@ class LocalVoice:
                     and getattr(self.lip_driver, "_ack_log_offsets", None)
                     and not self._interrupt_event.is_set()
                 ):
-                    late_ok, late_slot = self.lip_driver.wait_for_say_ack_slot(0.45, self._interrupt_event)
+                    late_ok, late_slot = self.lip_driver.wait_for_say_ack_slot(0.55, self._interrupt_event)
                 if self._interrupt_event.is_set():
                     return
                 t_after_check = time.monotonic()
                 total_wait_ms = int(round((t_after_check - t0) * 1000.0))
+                retried = False
                 if not (late_ok or not all_disarmed):
-                    if trace is not None:
-                        diag_log.emit(
-                            "11.PLAY_START",
-                            (
-                                f"mode=2D_FALLBACK ack_ok=False all_disarmed=True ack_wait_ms={total_wait_ms} "
-                                f"slot=None ack_seq=None dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}"
-                            ),
-                            trace=trace,
+                    if self._strict_3d_only_active():
+                        restaged = False
+                        _vb_pre = (
+                            self.lip_driver.recent_voice_block_reason()
+                            if (self.lip_driver is not None and hasattr(self.lip_driver, "recent_voice_block_reason"))
+                            else ""
                         )
-                    self._play_wav_interruptible(wav_bytes)
-                    return
-                next_slot = late_slot
-                t_ack = t_after_check
-                ack_wait_ms = total_wait_ms
-                ack_info = getattr(self.lip_driver, "last_ack_info", None) or {}
-                ack_seq = ack_info.get("seq")
-                ack_ok = late_ok
-                play_mode_lbl = "3D_FUZ_LATE" if late_ok else "3D_FUZ_LOCKED"
+                        if (
+                            _vb_pre in ("vanilla_talking", "in_menu")
+                            and self.lip_driver is not None
+                            and hasattr(self.lip_driver, "restage_last_fuz_payload")
+                            and not self._interrupt_event.is_set()
+                            and self._synth_queue.empty()
+                        ):
+                            if _vb_pre == "in_menu" and hasattr(self, "_wait_for_menu_exit_for_3d"):
+                                self._wait_for_menu_exit_for_3d(max_wait_s=5.0)
+                            if not (hasattr(self.lip_driver, "is_in_menu_active") and self.lip_driver.is_in_menu_active()):
+                                _wait_end = time.monotonic() + 0.35
+                                while time.monotonic() < _wait_end:
+                                    if self._interrupt_event.is_set():
+                                        break
+                                    time.sleep(min(0.05, max(0.005, _wait_end - time.monotonic())))
+                                if (
+                                    not self._interrupt_event.is_set()
+                                    and not (hasattr(self.lip_driver, "is_in_menu_active") and self.lip_driver.is_in_menu_active())
+                                    and self._synth_queue.empty()
+                                ):
+                                    restaged = bool(self.lip_driver.restage_last_fuz_payload())
+                        if restaged:
+                            retried = True
+                            if trace is not None:
+                                diag_log.emit("10B.FUZ_RETRY", f"attempt=2 dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}", trace=trace)
+                            t_retry0 = time.monotonic()
+                            r_ok, r_slot = self.lip_driver.wait_for_say_ack_slot(2.20, self._interrupt_event)
+                            if self._interrupt_event.is_set():
+                                return
+                            r_all_disarmed = True
+                            if not r_ok:
+                                r_all_disarmed = bool(self.lip_driver.stop_lipsync(immediate=True))
+                                if (
+                                    getattr(self.lip_driver, "_supports_say_ack", False)
+                                    and getattr(self.lip_driver, "_ack_log_offsets", None)
+                                    and not self._interrupt_event.is_set()
+                                ):
+                                    r_ok, r_slot = self.lip_driver.wait_for_say_ack_slot(0.40, self._interrupt_event)
+                            if self._interrupt_event.is_set():
+                                return
+                            if r_ok or not r_all_disarmed:
+                                late_ok = r_ok
+                                late_slot = r_slot
+                                all_disarmed = r_all_disarmed
+                                t_after_check = time.monotonic()
+                                total_wait_ms = int(round((t_after_check - t_retry0) * 1000.0))
+                        if not (late_ok or not all_disarmed):
+                            if trace is not None:
+                                _rtag = " retry=1" if retried else ""
+                                _vb = (
+                                    self.lip_driver.recent_voice_block_reason()
+                                    if (self.lip_driver is not None and hasattr(self.lip_driver, "recent_voice_block_reason"))
+                                    else ""
+                                )
+                                _vb_tag = f" voice_block={_vb}" if _vb else ""
+                                diag_log.emit(
+                                    "11.PLAY_START",
+                                    (
+                                        f"mode=SKIPPED_STRICT_3D ack_ok=False all_disarmed=True ack_wait_ms={total_wait_ms} "
+                                        f"slot=None ack_seq=None reason=2d_fallback_disabled{_rtag}{_vb_tag} dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}"
+                                    ),
+                                    trace=trace,
+                                )
+                            return
+                        else:
+                            next_slot = late_slot
+                            t_ack = t_after_check
+                            ack_wait_ms = total_wait_ms
+                            ack_info = getattr(self.lip_driver, "last_ack_info", None) or {}
+                            ack_seq = ack_info.get("seq")
+                            ack_ok = late_ok
+                            play_mode_lbl = "3D_FUZ_RETRY" if late_ok else "3D_FUZ_LOCKED"
+                    else:
+                        if trace is not None:
+                            _vb = (
+                                self.lip_driver.recent_voice_block_reason()
+                                if (self.lip_driver is not None and hasattr(self.lip_driver, "recent_voice_block_reason"))
+                                else ""
+                            )
+                            _vb_tag = f" voice_block={_vb}" if _vb else ""
+                            diag_log.emit(
+                                "11.PLAY_START",
+                                (
+                                    f"mode=2D_FALLBACK ack_ok=False all_disarmed=True ack_wait_ms={total_wait_ms} "
+                                    f"slot=None ack_seq=None{_vb_tag} dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}"
+                                ),
+                                trace=trace,
+                            )
+                        self._watch_late_ack_in_2d = True
+                        self._watch_late_ack_ctx = (t0, dur_s, trace, clause_idx, clause_total)
+                        try:
+                            self._play_wav_interruptible(wav_bytes)
+                        finally:
+                            self._watch_late_ack_in_2d = False
+                            self._watch_late_ack_ctx = None
+                        return
+                if not retried:
+                    next_slot = late_slot
+                    t_ack = t_after_check
+                    ack_wait_ms = total_wait_ms
+                    ack_info = getattr(self.lip_driver, "last_ack_info", None) or {}
+                    ack_seq = ack_info.get("seq")
+                    ack_ok = late_ok
+                    play_mode_lbl = "3D_FUZ_LATE" if late_ok else "3D_FUZ_LOCKED"
             playing_slot = ((next_slot - 1) % 4) if next_slot is not None else None
             if trace is not None:
                 disarm_note = "" if play_mode_lbl == "3D_FUZ" else f" all_disarmed={all_disarmed}"
+                _drv_val = ack_info.get("drv")
+                _drv_tag = f" drv={_drv_val}" if _drv_val is not None else ""
                 diag_log.emit(
                     "11.PLAY_START",
                     (
                         f"mode={play_mode_lbl} ack_ok={ack_ok}{disarm_note} ack_wait_ms={ack_wait_ms} "
-                        f"slot={playing_slot} ack_seq={ack_seq} dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}"
+                        f"slot={playing_slot} ack_seq={ack_seq}{_drv_tag} dur_s={dur_s:.2f} clause={clause_idx}/{clause_total}"
                     ),
                     trace=trace,
                 )
             if playing_slot is not None and self.lip_driver is not None:
                 self.lip_driver.disarm_inactive_slots(playing_slot)
             if self.lip_driver is not None and getattr(self.lip_driver, "_supports_say_ack", False):
-                t_say_est = max(t0, t_ack - 0.11)
+                t_say_est = max(t0, t_ack - 0.28)
             else:
                 t_say_est = t0 + 0.08
             while True:
@@ -981,13 +1207,114 @@ class LocalVoice:
                 return
             time.sleep(min(0.02, max(0.002, deadline - time.monotonic())))
 
+    @staticmethod
+    def _start_async_memory_playback(wav_bytes: bytes) -> tuple[bool, object]:
+        """Inicia reproducción WAV en memoria Win32 asíncrona mediante un buffer fijo con winmm.PlaySoundW."""
+        if os.name != "nt" or not wav_bytes:
+            return False, None
+        try:
+            buf = ctypes.create_string_buffer(wav_bytes, len(wav_bytes))
+            fn = ctypes.windll.winmm.PlaySoundW
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+            fn.restype = ctypes.c_int
+            ok = bool(fn(buf, None, 0x0004 | 0x0001 | 0x0002))
+            if ok:
+                return True, buf
+        except Exception:
+            pass
+        return False, None
+
+    @staticmethod
+    def _stop_2d_playback() -> None:
+        try:
+            winsound.PlaySound(None, winsound.SND_PURGE)
+        except Exception:
+            if os.name == "nt":
+                try:
+                    fn = ctypes.windll.winmm.PlaySoundW
+                    fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+                    fn.restype = ctypes.c_int
+                    fn(None, None, 0x0040)
+                except Exception:
+                    pass
+
     def _play_wav_interruptible(self, wav_bytes: bytes) -> None:
         if not wav_bytes:
             return
         self._currently_playing = True
+        watch_late = bool(
+            self._watch_late_ack_in_2d
+            and self.lip_driver is not None
+            and getattr(self.lip_driver, "_supports_say_ack", False)
+            and getattr(self.lip_driver, "_ack_log_offsets", None)
+            and hasattr(self.lip_driver, "poll_say_ack_now")
+        )
+        if not watch_late:
+            try:
+                winsound.PlaySound(wav_bytes, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+            finally:
+                self._currently_playing = False
+                self._last_spoke_at = time.monotonic()
+            return
+
+        started, pinned_buf = self._start_async_memory_playback(wav_bytes)
+        if not started:
+            try:
+                winsound.PlaySound(wav_bytes, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+            finally:
+                self._currently_playing = False
+                self._last_spoke_at = time.monotonic()
+            return
+
+        wav_dur = max(0.20, wav_duration_seconds(wav_bytes))
+        self._active_wav_buf = pinned_buf
+        t_start = time.monotonic()
+        deadline_2d = t_start + wav_dur + 0.10
         try:
-            winsound.PlaySound(wav_bytes, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+            while True:
+                if self._interrupt_event.is_set():
+                    self._stop_2d_playback()
+                    break
+                if (time.monotonic() - t_start) <= 0.90:
+                    late_ok, late_slot = self.lip_driver.poll_say_ack_now()
+                else:
+                    late_ok, late_slot = False, None
+                if late_ok:
+                    self._stop_2d_playback()
+                    playing_slot = ((late_slot - 1) % 4) if late_slot is not None else None
+                    if playing_slot is not None:
+                        self.lip_driver.disarm_inactive_slots(playing_slot)
+                    ctx = self._watch_late_ack_ctx
+                    if ctx is not None:
+                        t_stage0, ctx_dur, ctx_trace, c_idx, c_tot = ctx
+                        if ctx_trace is not None:
+                            ack_info = getattr(self.lip_driver, "last_ack_info", None) or {}
+                            ack_seq = ack_info.get("seq")
+                            abort_ms = int(round((time.monotonic() - t_stage0) * 1000.0))
+                            diag_log.emit(
+                                "11B.LATE_ACK_ABORT_2D",
+                                (
+                                    f"abort_ms={abort_ms} slot={playing_slot} ack_seq={ack_seq} "
+                                    f"dur_s={ctx_dur:.2f} clause={c_idx}/{c_tot}"
+                                ),
+                                trace=ctx_trace,
+                            )
+                    deadline_3d = time.monotonic() + max(0.0, wav_dur - 0.15)
+                    while time.monotonic() < deadline_3d:
+                        if self._interrupt_event.is_set():
+                            break
+                        rem_3d = deadline_3d - time.monotonic()
+                        if rem_3d <= 0.0:
+                            break
+                        time.sleep(min(0.025, rem_3d))
+                    break
+                rem_2d = deadline_2d - time.monotonic()
+                if rem_2d <= 0.0:
+                    break
+                time.sleep(min(0.025, rem_2d))
         finally:
+            self._stop_2d_playback()
+            self._active_wav_buf = None
             self._currently_playing = False
             self._last_spoke_at = time.monotonic()
 
@@ -1588,9 +1915,14 @@ class LocalVoice:
     def play_bark_fast(self, text: str, distance_m: float = 2.0, trace=None) -> float:
         """Reproduce una frase icónica pre-cacheada en disco con latencia 0.00s (o la sintetiza al vuelo si aún no está en caché)."""
         self._sync_from_ini()
-        if not self.enabled or not text or distance_m > 40.0:
+        if not self.enabled or not text or distance_m > 45.0:
             return 0.0
         self._interrupt_event.clear()
+        if not self.can_use_ingame_fuz_audio(distance_m) and self._strict_3d_only_active():
+            if trace is not None:
+                _deny = self.fuz_deny_reason(distance_m) or "2d_fallback_disabled"
+                diag_log.emit("11.PLAY_START", f"mode=SKIPPED_STRICT_3D reason={_deny}", trace=trace)
+            return 0.0
         p_name = personas.player_name()
         has_custom_name = p_name.strip().lower() not in ("", "morador del refugio", "azul", "vault dweller", "blue")
         if has_custom_name:
@@ -1603,11 +1935,15 @@ class LocalVoice:
                 if cache_f.exists():
                     wav_bytes = cache_f.read_bytes()
                     prefer_fuz = self.can_use_ingame_fuz_audio(distance_m)
+                    _boost = 1.0
+                    if prefer_fuz:
+                        wav_bytes, _boost = _boost_wav_for_3d_distance(wav_bytes, distance_m, self.volume)
                     if trace is not None:
                         _pk, _rms = _wav_pcm_stats(wav_bytes)
+                        _btag = f" dist={distance_m:.1f}m boost={_boost:.2f}x" if prefer_fuz else ""
                         diag_log.emit(
                             "8.TTS_DONE",
-                            f"backend=bark_cache_hit synth_ms=0 wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f} text={text!r}",
+                            f"backend=bark_cache_hit synth_ms=0 wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f}{_btag} text={text!r}",
                             trace=trace,
                         )
                     try:
@@ -1622,18 +1958,22 @@ class LocalVoice:
                     with self._kokoro_lock:
                         samples, sr = self.kokoro.create(text, voice=self.voice_style, speed=1.04, lang=self.lang)
                     wav_bytes = _float_to_wav(samples, sr, gain=self.volume)
-                    if trace is not None:
-                        _pk, _rms = _wav_pcm_stats(wav_bytes)
-                        diag_log.emit(
-                            "8.TTS_DONE",
-                            f"backend=kokoro_bark_miss synth_ms={int(round((time.perf_counter() - t_b0) * 1000.0))} wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f}",
-                            trace=trace,
-                        )
                     try:
                         cache_f.write_bytes(wav_bytes)
                     except OSError:
                         pass
                     prefer_fuz = self.can_use_ingame_fuz_audio(distance_m)
+                    _boost = 1.0
+                    if prefer_fuz:
+                        wav_bytes, _boost = _boost_wav_for_3d_distance(wav_bytes, distance_m, self.volume)
+                    if trace is not None:
+                        _pk, _rms = _wav_pcm_stats(wav_bytes)
+                        _btag = f" dist={distance_m:.1f}m boost={_boost:.2f}x" if prefer_fuz else ""
+                        diag_log.emit(
+                            "8.TTS_DONE",
+                            f"backend=kokoro_bark_miss synth_ms={int(round((time.perf_counter() - t_b0) * 1000.0))} wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f}{_btag}",
+                            trace=trace,
+                        )
                     try:
                         self._play_queue.put_nowait((wav_bytes, text, prefer_fuz, None, trace, 1, 1))
                     except queue.Full:
@@ -1648,17 +1988,21 @@ class LocalVoice:
                 if cache_f.is_file():
                     wav_bytes = cache_f.read_bytes()
                     if wav_bytes.startswith(b"RIFF"):
+                        _boost = 1.0
+                        if prefer_fuz:
+                            wav_bytes, _boost = _boost_wav_for_3d_distance(wav_bytes, distance_m, self.volume)
                         if trace is not None:
                             _pk, _rms = _wav_pcm_stats(wav_bytes)
+                            _btag = f" dist={distance_m:.1f}m boost={_boost:.2f}x" if prefer_fuz else ""
                             diag_log.emit(
                                 "8.TTS_DONE",
-                                f"backend=custom_bark_cache_hit synth_ms=0 wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f} text={text!r}",
+                                f"backend=custom_bark_cache_hit synth_ms=0 wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f}{_btag} text={text!r}",
                                 trace=trace,
                             )
                         prebuilt = None
                         if self.lip_driver is not None:
                             _, fuz_b, has_emb = self.lip_driver.prepare_clause_payload(
-                                wav_bytes, text=text, prefer_true_fuz=prefer_fuz, fast_lip=_use_fast_lip(trace)
+                                wav_bytes, text=text, prefer_true_fuz=prefer_fuz, fast_lip=_use_waveform_lip(trace)
                             )
                             if fuz_b:
                                 prebuilt = (fuz_b, has_emb)
@@ -1682,21 +2026,25 @@ class LocalVoice:
                         wav_b = self._synthesize_single_clause(text, gain=self.volume, trace=trace)
                         if not wav_b or not wav_b.startswith(b"RIFF") or self._interrupt_event.is_set():
                             return
-                        if trace is not None:
-                            _pk, _rms = _wav_pcm_stats(wav_b)
-                            diag_log.emit(
-                                "8.TTS_DONE",
-                                f"synth_ms={int(round((time.perf_counter() - t_cb0) * 1000.0))} wav_dur_s={wav_duration_seconds(wav_b):.2f} peak={_pk} rms={_rms:.4f}",
-                                trace=trace,
-                            )
                         try:
                             cache_f.write_bytes(wav_b)
                         except OSError:
                             pass
+                        _boost = 1.0
+                        if prefer_fuz:
+                            wav_b, _boost = _boost_wav_for_3d_distance(wav_b, distance_m, self.volume)
+                        if trace is not None:
+                            _pk, _rms = _wav_pcm_stats(wav_b)
+                            _btag = f" dist={distance_m:.1f}m boost={_boost:.2f}x" if prefer_fuz else ""
+                            diag_log.emit(
+                                "8.TTS_DONE",
+                                f"synth_ms={int(round((time.perf_counter() - t_cb0) * 1000.0))} wav_dur_s={wav_duration_seconds(wav_b):.2f} peak={_pk} rms={_rms:.4f}{_btag}",
+                                trace=trace,
+                            )
                         pb = None
                         if self.lip_driver is not None:
                             _, fb, he = self.lip_driver.prepare_clause_payload(
-                                wav_b, text=text, prefer_true_fuz=prefer_fuz, fast_lip=_use_fast_lip(trace)
+                                wav_b, text=text, prefer_true_fuz=prefer_fuz, fast_lip=_use_waveform_lip(trace)
                             )
                             if fb:
                                 pb = (fb, he)
@@ -1775,7 +2123,7 @@ class LocalVoice:
     def speak_clause(self, clause: str, distance_m: float = 2.0, trace=None) -> None:
         """Encola inmediatamente una cláusula individual para síntesis y reproducción (usado por el streaming de tokens)."""
         self._sync_from_ini()
-        if not self.enabled or (not self.kokoro and not self.use_kobold_tts) or not clause or distance_m > 40.0:
+        if not self.enabled or (not self.kokoro and not self.use_kobold_tts) or not clause or distance_m > 45.0:
             return
         if time.monotonic() >= self._interrupted_until:
             self._interrupt_event.clear()
@@ -1796,7 +2144,7 @@ class LocalVoice:
     def speak(self, text: str, distance_m: float = 2.0, block: bool = False, trace=None) -> float:
         """Transmite `text` cláusula por cláusula. Devuelve el tiempo hasta el primer audio (ms) si `block=True`."""
         self._sync_from_ini()
-        if not self.enabled or (not self.kokoro and not self.use_kobold_tts) or not text or distance_m > 40.0:
+        if not self.enabled or (not self.kokoro and not self.use_kobold_tts) or not text or distance_m > 45.0:
             return 0.0
         if time.monotonic() >= self._interrupted_until:
             self._interrupt_event.clear()
@@ -1819,7 +2167,23 @@ class LocalVoice:
             return 0.0
 
         prefer_fuz = self.can_use_ingame_fuz_audio(distance_m)
-        if (_use_fast_lip(trace) or (prefer_fuz and not personas.fuz_clause_streaming_enabled())) and len(clauses) > 1:
+        if not prefer_fuz and self._strict_3d_only_active():
+            _deny = self.fuz_deny_reason(distance_m) or "2d_fallback_disabled"
+            if _deny == "in_menu":
+                wait_cap = 5.0 if _use_fast_lip(trace) else 15.0
+                if trace is not None:
+                    diag_log.emit("6B.WAIT_MENU_EXIT", f"max_wait_s={wait_cap:.1f}", trace=trace)
+                if self._wait_for_menu_exit_for_3d(max_wait_s=wait_cap):
+                    prefer_fuz = self.can_use_ingame_fuz_audio(distance_m)
+                    _deny = "" if prefer_fuz else (self.fuz_deny_reason(distance_m) or "2d_fallback_disabled")
+                else:
+                    _deny = "in_menu_timeout"
+            if not prefer_fuz:
+                if trace is not None:
+                    diag_log.emit("11.PLAY_START", f"mode=SKIPPED_STRICT_3D reason={_deny}", trace=trace)
+                return 0.0
+        _short_fuz_reply = prefer_fuz and len(clauses) > 1 and sum(len(c.strip()) for c in clauses) <= 65
+        if (_use_fast_lip(trace) or _short_fuz_reply or (prefer_fuz and not personas.fuz_clause_streaming_enabled())) and len(clauses) > 1:
             clauses = [" ".join(c.strip() for c in clauses if c.strip())]
         dist_factor = 1.0 if (prefer_fuz or distance_m <= 8.0) else max(0.25, 1.0 - 0.75 * (distance_m - 8.0) / 32.0)
         gain = self.volume * dist_factor
@@ -1844,17 +2208,21 @@ class LocalVoice:
                         )
                     wav_bytes = self._synthesize_single_clause(clause, gain=gain, trace=trace)
                     if wav_bytes and not self._interrupt_event.is_set():
+                        _boost = 1.0
+                        if prefer_fuz:
+                            wav_bytes, _boost = _boost_wav_for_3d_distance(wav_bytes, distance_m, self.volume)
                         if trace is not None:
                             _pk, _rms = _wav_pcm_stats(wav_bytes)
+                            _btag = f" dist={distance_m:.1f}m boost={_boost:.2f}x" if prefer_fuz else ""
                             diag_log.emit(
                                 "8.TTS_DONE",
-                                f"clause={idx + 1}/{n_total} synth_ms={int(round((time.perf_counter() - t_s0) * 1000.0))} wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f}",
+                                f"clause={idx + 1}/{n_total} synth_ms={int(round((time.perf_counter() - t_s0) * 1000.0))} wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f}{_btag}",
                                 trace=trace,
                             )
                         prebuilt = None
                         if self.lip_driver is not None:
                             _, fuz_b, has_emb = self.lip_driver.prepare_clause_payload(
-                                wav_bytes, text=clause, prefer_true_fuz=prefer_fuz, fast_lip=_use_fast_lip(trace)
+                                wav_bytes, text=clause, prefer_true_fuz=prefer_fuz, fast_lip=_use_waveform_lip(trace)
                             )
                             if fuz_b:
                                 prebuilt = (fuz_b, has_emb)
@@ -1899,7 +2267,23 @@ class LocalVoice:
             self._set_synth_active(1)
             try:
                 prefer_fuz = self.can_use_ingame_fuz_audio(distance_m)
-                if (_use_fast_lip(trace) or (prefer_fuz and not personas.fuz_clause_streaming_enabled())) and len(clauses) > 1:
+                if not prefer_fuz and self._strict_3d_only_active():
+                    _deny = self.fuz_deny_reason(distance_m) or "2d_fallback_disabled"
+                    if _deny == "in_menu":
+                        wait_cap = 5.0 if _use_fast_lip(trace) else 15.0
+                        if trace is not None:
+                            diag_log.emit("6B.WAIT_MENU_EXIT", f"max_wait_s={wait_cap:.1f}", trace=trace)
+                        if self._wait_for_menu_exit_for_3d(max_wait_s=wait_cap):
+                            prefer_fuz = self.can_use_ingame_fuz_audio(distance_m)
+                            _deny = "" if prefer_fuz else (self.fuz_deny_reason(distance_m) or "2d_fallback_disabled")
+                        else:
+                            _deny = "in_menu_timeout"
+                    if not prefer_fuz:
+                        if trace is not None:
+                            diag_log.emit("11.PLAY_START", f"mode=SKIPPED_STRICT_3D reason={_deny}", trace=trace)
+                        continue
+                _short_fuz_reply = prefer_fuz and len(clauses) > 1 and sum(len(c.strip()) for c in clauses) <= 65
+                if (_use_fast_lip(trace) or _short_fuz_reply or (prefer_fuz and not personas.fuz_clause_streaming_enabled())) and len(clauses) > 1:
                     clauses = [" ".join(c.strip() for c in clauses if c.strip())]
                 dist_factor = 1.0 if (prefer_fuz or distance_m <= 8.0) else max(0.25, 1.0 - 0.75 * (distance_m - 8.0) / 32.0)
                 gain = self.volume * dist_factor
@@ -1924,17 +2308,21 @@ class LocalVoice:
                             )
                         wav_bytes = self._synthesize_single_clause(clause, gain=gain, trace=trace)
                         if wav_bytes and not self._interrupt_event.is_set():
+                            _boost = 1.0
+                            if prefer_fuz:
+                                wav_bytes, _boost = _boost_wav_for_3d_distance(wav_bytes, distance_m, self.volume)
                             if trace is not None:
                                 _pk, _rms = _wav_pcm_stats(wav_bytes)
+                                _btag = f" dist={distance_m:.1f}m boost={_boost:.2f}x" if prefer_fuz else ""
                                 diag_log.emit(
                                     "8.TTS_DONE",
-                                    f"clause={idx + 1}/{n_total} synth_ms={int(round((time.perf_counter() - t_s0) * 1000.0))} wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f}",
+                                    f"clause={idx + 1}/{n_total} synth_ms={int(round((time.perf_counter() - t_s0) * 1000.0))} wav_dur_s={wav_duration_seconds(wav_bytes):.2f} peak={_pk} rms={_rms:.4f}{_btag}",
                                     trace=trace,
                                 )
                             prebuilt = None
                             if self.lip_driver is not None:
                                 _, fuz_b, has_emb = self.lip_driver.prepare_clause_payload(
-                                    wav_bytes, text=clause, prefer_true_fuz=prefer_fuz, fast_lip=_use_fast_lip(trace)
+                                    wav_bytes, text=clause, prefer_true_fuz=prefer_fuz, fast_lip=_use_waveform_lip(trace)
                                 )
                                 if fuz_b:
                                     prebuilt = (fuz_b, has_emb)

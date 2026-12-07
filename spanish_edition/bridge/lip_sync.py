@@ -1216,8 +1216,15 @@ class FalloutLipSyncDriver:
         self._last_in_menu: bool = False
         self._last_in_menu_at: float = 0.0
         self._ack_log_offsets: dict[Path, int] = {}
+        self._voice_state_offsets: dict[Path, int] = {}
+        self._voice_state_seeded: bool = True
+        self._last_voice_state: str = ""
+        self._last_voice_state_at: float = 0.0
+        self._last_menu_poll_at: float = 0.0
+        self._last_staged_fuz: tuple[bytes, float] | None = None
         self.last_build_info: dict = {}
         self.last_ack_info: dict = {}
+        self._seed_voice_state_offsets()
         self._sync_build_out()
         self._seed_default_voice_slots()
         stop_lipsync()
@@ -1233,19 +1240,28 @@ class FalloutLipSyncDriver:
             tools_summary.append("LipGen='Built-in 30fps Waveform Viseme Engine'")
         print(f"[LipSync] Initialized ({', '.join(tools_summary)}).", flush=True)
 
-    def notify_ingame_snapshot(self, snapshot: dict) -> None:
+    def notify_ingame_snapshot(self, snapshot: dict, age_s: float = 0.0) -> None:
         """Records that Fallout 4 is actively running and emitting snapshots from `LucyCompanionSensorScript`."""
-        self._last_ingame_snap_at = time.monotonic()
+        now_m = time.monotonic()
+        adj_age = max(0.0, float(age_s))
+        snap_t = max(0.001, now_m - adj_age)
+        self._last_ingame_snap_at = snap_t
         self._supports_say_ack = bool(snapshot.get("ack_v", 0) >= 1)
         in_menu = bool(snapshot.get("in_menu", False))
         self._last_in_menu = in_menu
-        self._last_in_menu_at = time.monotonic() if in_menu else 0.0
+        self._last_in_menu_at = snap_t if in_menu else 0.0
         comp = snapshot.get("companion")
         if isinstance(comp, dict) and "recruited" in comp:
             self._companion_recruited = bool(comp.get("recruited", True))
 
     def is_in_menu_active(self) -> bool:
         """Returns True if an active in-game menu snapshot is currently fresh."""
+        self._ensure_voice_state_attrs()
+        if self._last_in_menu:
+            now_p = time.monotonic()
+            if (now_p - self._last_menu_poll_at) >= 0.06:
+                self._last_menu_poll_at = now_p
+                self.poll_voice_state_now()
         if not self._last_in_menu:
             return False
         if self._last_in_menu_at <= 0.0:
@@ -1271,33 +1287,121 @@ class FalloutLipSyncDriver:
                 pass
         return True
 
-    def can_use_ingame_fuz_audio(self, distance_m: float = 2.0) -> bool:
-        """Returns True when True 3D In-Game `.fuz` playback can be used for Lucy's voice line."""
+    def fuz_deny_reason(self, distance_m: float = 2.0) -> str:
+        """Returns '' when True 3D In-Game `.fuz` playback is ready, or a short reason string otherwise."""
         if self.is_in_menu_active():
-            return False
+            return "in_menu"
         try:
             import personas
 
             if not personas.ingame_fuz_audio_enabled():
-                return False
+                return "disabled"
         except Exception:
             pass
-        if _find_xwma_encoder() is None or not _find_all_voice_dirs():
-            return False
-        if distance_m > 16.0:
-            return False
-        if self._last_ingame_snap_at <= 0.0 or (time.monotonic() - self._last_ingame_snap_at) > 90.0:
-            return False
+        if _find_xwma_encoder() is None:
+            return "no_xwma"
+        if not _find_all_voice_dirs():
+            return "no_voice_dir"
+        if distance_m > 45.0:
+            return f"dist={distance_m:.1f}m>45m"
+        if self._last_ingame_snap_at <= 0.0:
+            return "no_snap"
+        snap_age = time.monotonic() - self._last_ingame_snap_at
+        if snap_age > 90.0:
+            return f"stale_snap={int(snap_age)}s"
         if os.name == "nt":
             try:
                 if ctypes.windll.user32.FindWindowW("Fallout4", None) == 0:
-                    return False
+                    return "no_fo4_win"
             except Exception:
                 pass
-        return True
+        return ""
+
+    def can_use_ingame_fuz_audio(self, distance_m: float = 2.0) -> bool:
+        """Returns True when True 3D In-Game `.fuz` playback can be used for Lucy's voice line."""
+        return self.fuz_deny_reason(distance_m=distance_m) == ""
+
+    def _ensure_voice_state_attrs(self) -> None:
+        if not hasattr(self, "_voice_state_offsets"):
+            self._voice_state_offsets = {}
+        if not hasattr(self, "_last_voice_state"):
+            self._last_voice_state = ""
+        if not hasattr(self, "_last_voice_state_at"):
+            self._last_voice_state_at = 0.0
+        if not hasattr(self, "_last_menu_poll_at"):
+            self._last_menu_poll_at = 0.0
+        if not getattr(self, "_voice_state_seeded", False):
+            self._voice_state_seeded = True
+            self._seed_voice_state_offsets()
+
+    def _seed_voice_state_offsets(self) -> None:
+        """Snapshots initial byte offsets of existing Papyrus logs so stale startup lines are ignored."""
+        if not hasattr(self, "_voice_state_offsets"):
+            self._voice_state_offsets = {}
+        for lp in _discover_papyrus_bridge_logs():
+            try:
+                if lp.is_file():
+                    self._voice_state_offsets[lp] = lp.stat().st_size
+            except OSError:
+                continue
+
+    def _parse_voice_states_from_chunk(self, chunk: bytes) -> None:
+        """Parses `[LUCY_VOICE_STATE]` diagnostics and immediately updates live menu state on `menu_exit`/`in_menu`."""
+        if b"[LUCY_VOICE_STATE]" not in chunk:
+            return
+        self._ensure_voice_state_attrs()
+        now_m = time.monotonic()
+        for m_st in re.finditer(rb"\[LUCY_VOICE_STATE\]\s*state=([A-Za-z0-9_]+)", chunk):
+            st_val = m_st.group(1).decode("ascii", errors="ignore")
+            if not st_val:
+                continue
+            self._last_voice_state = st_val
+            self._last_voice_state_at = now_m
+            if st_val == "menu_exit":
+                self._last_in_menu = False
+                self._last_in_menu_at = 0.0
+            elif st_val == "in_menu":
+                self._last_in_menu = True
+                self._last_in_menu_at = now_m
+
+    def poll_voice_state_now(self) -> str:
+        """Reads newly appended `[LUCY_VOICE_STATE]` lines from active Papyrus bridge logs."""
+        self._ensure_voice_state_attrs()
+        now_t = time.time()
+        for lp in _discover_papyrus_bridge_logs():
+            try:
+                if not lp.is_file():
+                    continue
+                st = lp.stat()
+                sz = st.st_size
+                if lp not in self._voice_state_offsets:
+                    start_off = 0 if (now_t - st.st_mtime) <= 10.0 else sz
+                else:
+                    start_off = self._voice_state_offsets[lp]
+                    if sz < start_off:
+                        start_off = 0
+                if sz > start_off:
+                    with lp.open("rb") as f:
+                        f.seek(start_off)
+                        chunk = f.read(sz - start_off)
+                    self._parse_voice_states_from_chunk(chunk)
+                self._voice_state_offsets[lp] = sz
+            except OSError:
+                continue
+        if self._last_voice_state and self._last_voice_state_at > 0.0 and (time.monotonic() - self._last_voice_state_at) < 6.0:
+            return self._last_voice_state
+        return ""
+
+    def recent_voice_block_reason(self) -> str:
+        """Returns the most recent fresh `[LUCY_VOICE_STATE]` block reason (excluding `menu_exit`/`driver_ready`/`unstick_talking`), or ''."""
+        st_val = self.poll_voice_state_now()
+        if st_val and st_val not in ("menu_exit", "driver_ready", "unstick_talking"):
+            return st_val
+        return ""
 
     def snapshot_ack_offsets(self) -> None:
         """Snapshots current byte offsets of active Papyrus bridge logs before staging a True 3D `.fuz`."""
+        self._ensure_voice_state_attrs()
         offsets: dict[Path, int] = {}
         now_t = time.time()
         for lp in _discover_papyrus_bridge_logs():
@@ -1306,9 +1410,53 @@ class FalloutLipSyncDriver:
                     st = lp.stat()
                     if (now_t - st.st_mtime) <= 600.0:
                         offsets[lp] = st.st_size
+                        if lp not in self._voice_state_offsets:
+                            self._voice_state_offsets[lp] = st.st_size
             except OSError:
                 continue
         self._ack_log_offsets = offsets
+
+    def _scan_ack_logs_once(self, t0: float) -> tuple[bool, int | None]:
+        """Scans active Papyrus bridge logs once for `[LUCY_SAY_ACK]`."""
+        self._ensure_voice_state_attrs()
+        for lp, start_off in list(self._ack_log_offsets.items()):
+            try:
+                if not lp.is_file():
+                    continue
+                sz = lp.stat().st_size
+                if sz < start_off:
+                    start_off = 0
+                    self._ack_log_offsets[lp] = 0
+                if sz > start_off:
+                    with lp.open("rb") as f:
+                        f.seek(start_off)
+                        chunk = f.read(sz - start_off)
+                    self._parse_voice_states_from_chunk(chunk)
+                    self._voice_state_offsets[lp] = sz
+                    if b"[LUCY_SAY_ACK]" in chunk:
+                        m = re.search(rb"\[LUCY_SAY_ACK\]\s*slot=(\d+)", chunk)
+                        slot_val = (int(m.group(1)) % 4) if m else None
+                        m_seq = re.search(rb"\[LUCY_SAY_ACK\][^\r\n]*\bseq=(\d+)", chunk)
+                        seq_val = int(m_seq.group(1)) if m_seq else None
+                        m_drv = re.search(rb"\[LUCY_SAY_ACK\][^\r\n]*\bdrv=(\d+)", chunk)
+                        drv_val = int(m_drv.group(1)) if m_drv else None
+                        self.last_ack_info = {
+                            "acked": True,
+                            "slot": slot_val,
+                            "seq": seq_val,
+                            "drv": drv_val,
+                            "wait_ms": int(round((time.monotonic() - t0) * 1000.0)),
+                        }
+                        return True, slot_val
+            except OSError:
+                continue
+        return False, None
+
+    def poll_say_ack_now(self) -> tuple[bool, int | None]:
+        """Non-blocking single scan of Papyrus logs for a very-late `[LUCY_SAY_ACK]` (used by 2D fallback anti-echo guard)."""
+        if not self._supports_say_ack or not self._ack_log_offsets:
+            return False, None
+        return self._scan_ack_logs_once(time.monotonic())
 
     def wait_for_say_ack_slot(
         self,
@@ -1331,32 +1479,9 @@ class FalloutLipSyncDriver:
                     "cancelled": True,
                 }
                 return False, None
-            for lp, start_off in list(self._ack_log_offsets.items()):
-                try:
-                    if not lp.is_file():
-                        continue
-                    sz = lp.stat().st_size
-                    if sz < start_off:
-                        start_off = 0
-                        self._ack_log_offsets[lp] = 0
-                    if sz > start_off:
-                        with lp.open("rb") as f:
-                            f.seek(start_off)
-                            chunk = f.read(sz - start_off)
-                        if b"[LUCY_SAY_ACK]" in chunk:
-                            m = re.search(rb"\[LUCY_SAY_ACK\]\s*slot=(\d+)", chunk)
-                            slot_val = (int(m.group(1)) % 4) if m else None
-                            m_seq = re.search(rb"\[LUCY_SAY_ACK\][^\r\n]*\bseq=(\d+)", chunk)
-                            seq_val = int(m_seq.group(1)) if m_seq else None
-                            self.last_ack_info = {
-                                "acked": True,
-                                "slot": slot_val,
-                                "seq": seq_val,
-                                "wait_ms": int(round((time.monotonic() - t0) * 1000.0)),
-                            }
-                            return True, slot_val
-                except OSError:
-                    continue
+            found, slot_val = self._scan_ack_logs_once(t0)
+            if found:
+                return True, slot_val
             rem = deadline - time.monotonic()
             if rem <= 0.0:
                 break
@@ -1503,7 +1628,24 @@ class FalloutLipSyncDriver:
         self.last_build_info["stage_ms"] = int(round((time.perf_counter() - t_stage0) * 1000.0))
         self.last_build_info["staged_ok"] = bool(staged_ok)
         self.last_build_info["true_fuz"] = bool(has_embedded_audio)
+        if staged_ok and has_embedded_audio and prebuilt_payload is not None and prebuilt_payload[0]:
+            self._last_staged_fuz = (prebuilt_payload[0], float(dur_s))
+        else:
+            self._last_staged_fuz = None
         return dur_s, has_embedded_audio
+
+    def restage_last_fuz_payload(self) -> bool:
+        """Re-stages the exact already-built `.fuz` payload for a zero-cost 1-shot 3D ACK retry."""
+        if self._last_staged_fuz is None or self.is_in_menu_active():
+            return False
+        fuz_bytes, dur_s = self._last_staged_fuz
+        self.snapshot_ack_offsets()
+        staged_ok, has_emb = stage_lipsync_or_fuz(
+            dur_s,
+            prefer_true_fuz=True,
+            prebuilt_payload=(fuz_bytes, True),
+        )
+        return bool(staged_ok and has_emb)
 
     def stop_lipsync(self, immediate: bool = False) -> bool:
         return stop_lipsync()

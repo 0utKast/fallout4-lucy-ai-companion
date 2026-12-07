@@ -441,6 +441,7 @@ def _stream_koboldcpp(
         "rep_pen": 1.15,
         "response_format": {"type": "json_object"},
         "chat_template_kwargs": {"enable_thinking": bool(enable_thinking)},
+        "cache_prompt": True,
         "stream": True,
     }
     req = urllib.request.Request(

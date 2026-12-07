@@ -83,6 +83,7 @@ WEATHER_CLASS_NAMES = {
 }
 
 _FORMS_DB: dict | None = None
+_NPC_EXACT_DB: dict[str, str] = {}
 _LAST_LOCATION: str = ""
 _LAST_RAD_STORM: bool = False
 
@@ -109,6 +110,21 @@ def _clean_edid_to_name(edid: str, plugin_name: str = "") -> str:
     cleaned = re.sub(r"^(NPC_|Enc|Comp|Companion|DLC0[1-6]_?)", "", edid or "").strip(" _-")
     cleaned = re.sub(r"([a-z])([A-Z])", r"\1 \2", cleaned)
     return cleaned if len(cleaned) >= 3 else ""
+
+
+def _sanitize_actor_label(name: str) -> str:
+    """Descarta EditorIDs técnicos crudos de NPC_/RACE como BoS101POI_LvlViciousDog."""
+    s = (name or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if "_" in s:
+        return ""
+    if re.search(r"(?:^poi(?!nt|son|se|gn)|\bpoi\b|lvl[a-z]|enc[a-z]|^bos\d|^mq\d|^ms\d|^dn\d|^rr\d|^re[a-z]+\d)", low):
+        return ""
+    if " " not in s and re.match(r"^[A-Za-z]+\d+[A-Za-z0-9]*$", s):
+        return ""
+    return s
 
 
 def _scan_mod_npcs_into_db(db: dict) -> None:
@@ -145,6 +161,8 @@ def _scan_mod_npcs_into_db(db: dict) -> None:
                     hdr = f.read(24)
                     if len(hdr) < 24 or hdr[:4] != b"TES4":
                         continue
+                    pending_tplts: list[tuple[int, int, int, int, str]] = []
+                    local_npc_names: dict[int, str] = {}
                     tes4_sz = struct.unpack_from("<I", hdr, 4)[0]
                     pos = 24 + tes4_sz
                     while pos + 24 <= fsize:
@@ -184,31 +202,109 @@ def _scan_mod_npcs_into_db(db: dict) -> None:
                                             rbody = b""
                                     edid_s = ""
                                     full_s = ""
+                                    shrt_s = ""
+                                    tplt_fid = 0
                                     sp = 0
                                     nb = len(rbody)
                                     while sp + 6 <= nb:
                                         st = rbody[sp : sp + 4]
                                         ss = struct.unpack_from("<H", rbody, sp + 4)[0]
+                                        sp += 6
+                                        if st == b"XXXX" and ss == 4 and sp + 10 <= nb:
+                                            real_ss = struct.unpack_from("<I", rbody, sp)[0]
+                                            sp += 4
+                                            st = rbody[sp : sp + 4]
+                                            sp += 6
+                                            ss = real_ss
+                                        if sp + ss > nb:
+                                            break
                                         if st == b"EDID" and ss > 1:
-                                            edid_s = rbody[sp + 6 : sp + 6 + ss].rstrip(b"\x00").decode("utf-8", errors="ignore").strip()
-                                        elif st == b"FULL" and ss > 4:
-                                            cand_f = rbody[sp + 6 : sp + 6 + ss].rstrip(b"\x00").decode("utf-8", errors="ignore").strip()
-                                            if len(cand_f) >= 2 and any(c.isalpha() for c in cand_f):
-                                                full_s = cand_f
-                                        sp += 6 + ss
-                                    best_name = full_s or _clean_edid_to_name(edid_s, pname)
+                                            edid_s = rbody[sp : sp + ss].rstrip(b"\x00").decode("utf-8", errors="ignore").strip()
+                                        elif st == b"TPLT" and ss == 4:
+                                            tplt_fid = struct.unpack_from("<I", rbody, sp)[0]
+                                        elif st == b"SHRT" and not shrt_s and ss > 1:
+                                            raw_shrt = rbody[sp : sp + ss]
+                                            if ss != 4 or raw_shrt.endswith(b"\x00"):
+                                                cand_s = raw_shrt.rstrip(b"\x00").decode("utf-8", errors="ignore").strip()
+                                                if len(cand_s) >= 2 and any(c.isalpha() for c in cand_s):
+                                                    shrt_s = cand_s
+                                        elif st == b"FULL" and not full_s and ss > 1:
+                                            raw_full = rbody[sp : sp + ss]
+                                            if ss != 4 or raw_full.endswith(b"\x00"):
+                                                cand_f = raw_full.rstrip(b"\x00").decode("utf-8", errors="ignore").strip()
+                                                if len(cand_f) >= 2 and any(c.isalpha() for c in cand_f):
+                                                    full_s = cand_f
+                                        sp += ss
+                                    best_name = full_s or shrt_s
+                                    if best_name:
+                                        best_name = _sanitize_actor_label(best_name) or best_name
                                     if best_name and best_name not in ("Player", "Sole Survivor", "Único Superviviente"):
                                         local24 = rfid & 0x00FFFFFF
                                         local12 = rfid & 0x00000FFF
+                                        local_npc_names[rfid] = best_name
+                                        _NPC_EXACT_DB.setdefault(str(local24), best_name)
+                                        _NPC_EXACT_DB.setdefault(str(rfid), best_name)
                                         if local24 >= 0x800:
                                             db.setdefault(str(local24), best_name)
                                             db.setdefault(str(0x01000000 | local24), best_name)
                                         if plow.endswith(".esl") or (rfl & 0x00000200):
                                             db.setdefault(f"esl:{local12}", best_name)
+                                            _NPC_EXACT_DB.setdefault(f"esl:{local12}", best_name)
+                                    elif tplt_fid:
+                                        pending_tplts.append((rfid, rfl, tplt_fid, rfid & 0x00FFFFFF, edid_s))
+                                    else:
+                                        fb_name = _sanitize_actor_label(_clean_edid_to_name(edid_s, pname))
+                                        if fb_name and fb_name not in ("Player", "Sole Survivor", "Único Superviviente"):
+                                            local24 = rfid & 0x00FFFFFF
+                                            local12 = rfid & 0x00000FFF
+                                            local_npc_names[rfid] = fb_name
+                                            _NPC_EXACT_DB.setdefault(str(local24), fb_name)
+                                            if local24 >= 0x800:
+                                                db.setdefault(str(local24), fb_name)
+                                                db.setdefault(str(0x01000000 | local24), fb_name)
+                                            if plow.endswith(".esl") or (rfl & 0x00000200):
+                                                db.setdefault(f"esl:{local12}", fb_name)
                                 r_pos += 24 + rsz
                             pos += gsz
                         else:
                             pos += 24 + gsz
+                    if pending_tplts:
+                        unresolved = list(pending_tplts)
+                        for _pass in range(3):
+                            if not unresolved:
+                                break
+                            next_unresolved: list[tuple[int, int, int, int, str]] = []
+                            progressed = False
+                            for rfid, rfl, tplt_fid, local24, edid_s in unresolved:
+                                t_low24 = tplt_fid & 0x00FFFFFF
+                                cand = (
+                                    local_npc_names.get(tplt_fid, "")
+                                    or _NPC_EXACT_DB.get(str(tplt_fid), "")
+                                    or _NPC_EXACT_DB.get(str(t_low24), "")
+                                    or db.get(str(t_low24), "")
+                                    or db.get(str(tplt_fid), "")
+                                )
+                                if cand:
+                                    clean_c = _sanitize_actor_label(cand) or cand
+                                    if clean_c not in ("Player", "Sole Survivor", "Único Superviviente"):
+                                        local_npc_names[rfid] = clean_c
+                                        _NPC_EXACT_DB.setdefault(str(local24), clean_c)
+                                        if local24 >= 0x800:
+                                            db.setdefault(str(local24), clean_c)
+                                            db.setdefault(str(0x01000000 | local24), clean_c)
+                                        if plow.endswith(".esl") or (rfl & 0x00000200):
+                                            db.setdefault(f"esl:{rfid & 0x00000FFF}", clean_c)
+                                        progressed = True
+                                        continue
+                                next_unresolved.append((rfid, rfl, tplt_fid, local24, edid_s))
+                            unresolved = next_unresolved
+                            if not progressed:
+                                break
+                        for rfid, rfl, _tplt_fid, local24, edid_s in unresolved:
+                            fb_name = _sanitize_actor_label(_clean_edid_to_name(edid_s, pname))
+                            if fb_name and fb_name not in ("Player", "Sole Survivor", "Único Superviviente") and local24 >= 0x800:
+                                db.setdefault(str(local24), fb_name)
+                                db.setdefault(str(0x01000000 | local24), fb_name)
             except Exception:
                 continue
 
@@ -244,6 +340,86 @@ def resolve_fid(fid: int | None, default: str = "") -> str:
     local24 = fid & 0x00FFFFFF
     norm_custom = 0x01000000 | local24
     return db.get(str(norm_custom), db.get(str(local24), default))
+
+
+_FACTION_LABELS_ES = {
+    "forged": "Forjado",
+    "raider": "Saqueador",
+    "gunner": "Artillero",
+    "triggerman": "Triggerman",
+    "coa": "Hijo del Átomo",
+    "bos": "Soldado de la Hermandad del Acero",
+    "synth": "Synth",
+    "institute": "Agente del Instituto",
+    "railroad": "Agente del Ferrocarril",
+    "minutemen": "Minuteman",
+    "scavenger": "Carroñero",
+    "super_mutant": "Supermutante",
+    "feral_ghoul": "Necrófago salvaje",
+}
+
+
+def resolve_npc_fid(fid: int | None) -> str:
+    """Resuelve el FormID base de un NPC_ sin colisionar nunca con registros ARMO/RACE."""
+    if not fid:
+        return ""
+    build_or_load_forms_db()
+    u32 = int(fid) & 0xFFFFFFFF
+    for key in (str(fid), str(u32)):
+        if key in _NPC_EXACT_DB:
+            return _NPC_EXACT_DB[key]
+    mod_byte = (u32 >> 24) & 0xFF
+    low24 = u32 & 0x00FFFFFF
+    if mod_byte == 0xFE:
+        low12 = u32 & 0x00000FFF
+        if f"esl:{low12}" in _NPC_EXACT_DB:
+            return _NPC_EXACT_DB[f"esl:{low12}"]
+    if str(low24) in _NPC_EXACT_DB:
+        return _NPC_EXACT_DB[str(low24)]
+    return _sanitize_actor_label(resolve_fid(fid))
+
+
+def _describe_actor_label(
+    base_fid: int | None,
+    race_fid: int | None = None,
+    faction: str = "",
+    power_armor: bool = False,
+    weap_fid: int | None = None,
+    hostile: bool = False,
+    dead: bool = False,
+) -> str:
+    """Resuelve una etiqueta granular de PNJ/enemigo por nombre/TPLT -> facción Papyrus -> servoarmadura/arma, evitando 'Humano'."""
+    base_name = resolve_npc_fid(base_fid)
+    if base_name and base_name.lower() in ("human", "humano", "wastelander", "habitante del yermo"):
+        base_name = ""
+    if base_name:
+        if power_armor and "servoarmadura" not in base_name.lower() and "power armor" not in base_name.lower():
+            return f"{base_name} en servoarmadura"
+        return base_name
+
+    fac_tag = (faction or "").strip().lower()
+    if fac_tag in _FACTION_LABELS_ES:
+        lbl = _FACTION_LABELS_ES[fac_tag]
+        if power_armor:
+            return f"{lbl} en servoarmadura"
+        return lbl
+
+    race_name = _sanitize_actor_label(resolve_fid(race_fid))
+    if race_name and race_name.lower() not in ("", "human", "humano"):
+        if power_armor and "servoarmadura" not in race_name.lower() and "power armor" not in race_name.lower():
+            return f"{race_name} en servoarmadura"
+        return race_name
+
+    if power_armor:
+        return "enemigo en servoarmadura" if (hostile or dead) else "viajero en servoarmadura"
+
+    weap_name = resolve_fid(weap_fid) if weap_fid else ""
+    if weap_name and weap_name.lower() not in ("", "desarmado", "unarmed", "arma"):
+        return f"enemigo armado con {weap_name}" if (hostile or dead) else f"viajero armado ({weap_name})"
+
+    if hostile or dead:
+        return "enemigo hostil"
+    return "Habitante del Yermo"
 
 
 def _format_radio_station(radio_on: bool, radio_freq: float) -> str:
@@ -374,18 +550,23 @@ def enrich_papyrus_snapshot(snapshot: dict) -> dict:
 
     for item in nearby_raw:
         raw_bfid = item.get("base_fid")
-        base_name = resolve_fid(raw_bfid)
-        race_name = resolve_fid(item.get("race_fid"))
+        race_name = _sanitize_actor_label(resolve_fid(item.get("race_fid")))
         teammate = bool(item.get("teammate", False))
-        if not base_name and raw_bfid and ((raw_bfid >> 24) & 0xFF) > 0:
-            base_name = "Compañero de viaje" if teammate else "Aliado cercano"
-        name = base_name or race_name or "Habitante del Yermo"
-        if name in ("Lucy MacLean", "Player", "Sole Survivor", "Único Superviviente"):
-            continue
         dist_m = round(float(item.get("dist_m", 5.0)), 1)
         dead = bool(item.get("dead", False))
         hostile = bool(item.get("hostile", False))
         in_combat = bool(item.get("in_combat", False))
+        name = _describe_actor_label(
+            raw_bfid,
+            item.get("race_fid"),
+            faction=str(item.get("faction") or ""),
+            power_armor=bool(item.get("power_armor", False)),
+            weap_fid=item.get("weap_fid", 0),
+            hostile=(hostile or in_combat),
+            dead=dead,
+        )
+        if name in ("Lucy MacLean", "Player", "Sole Survivor", "Único Superviviente"):
+            continue
 
         low_check = f"{name} {race_name}".lower()
         is_animal = any(k in low_check for k in ANIMAL_KEYWORDS)
@@ -419,20 +600,44 @@ def enrich_papyrus_snapshot(snapshot: dict) -> dict:
     if nearby_corpses:
         snap["nearby_corpses"] = nearby_corpses
 
-    light_val = int(snap.get("light_level", 75))
-    if light_val < 25:
-        lighting_desc = f"oscuridad casi total / sombras densas (luz {light_val}/100)"
-    elif light_val <= 55:
-        lighting_desc = f"penumbra / poca luz (luz {light_val}/100)"
+    time_str = str(snap.get("game_hour", "12:00"))
+    time_of_day = _format_time_of_day(time_str)
+    try:
+        hour_int = int(time_str.split(":")[0])
+    except (ValueError, IndexError):
+        hour_int = 12
+    raw_light = snap.get("light_level")
+    light_val = 75 if raw_light is None else int(raw_light)
+    is_interior = bool(snap.get("interior", False))
+    is_daytime_outdoor = (not is_interior) and (7 <= hour_int < 19)
+    if is_daytime_outdoor:
+        if light_val < 25:
+            lighting_desc = f"zona a la sombra (luz diurna {light_val}/100)"
+        elif light_val <= 55:
+            lighting_desc = f"luz parcialmente sombreada (luz {light_val}/100)"
+        else:
+            lighting_desc = f"plena luz del día (luz {light_val}/100)"
+    elif is_interior:
+        if light_val < 8:
+            lighting_desc = f"interior muy tenue / en sombras (luz {light_val}/100)"
+        elif light_val < 30:
+            lighting_desc = f"interior en penumbra / con sombras (luz {light_val}/100)"
+        elif light_val <= 60:
+            lighting_desc = f"interior con luz moderada (luz {light_val}/100)"
+        else:
+            lighting_desc = f"interior bien iluminado (luz {light_val}/100)"
     else:
-        lighting_desc = f"bien iluminado (luz {light_val}/100)"
+        if light_val < 25:
+            lighting_desc = f"oscuridad casi total / sombras densas (luz {light_val}/100)"
+        elif light_val <= 55:
+            lighting_desc = f"penumbra / poca luz (luz {light_val}/100)"
+        else:
+            lighting_desc = f"bien iluminado (luz {light_val}/100)"
 
     radio_on = bool(snap.get("radio_on", False))
     radio_freq = float(snap.get("radio_freq", 0.0) or 0.0)
     radio_station = _format_radio_station(radio_on, radio_freq)
     loc_cleared = bool(snap.get("loc_cleared", False))
-    time_str = str(snap.get("game_hour", "12:00"))
-    time_of_day = _format_time_of_day(time_str)
 
     snap["world"] = {
         "location": loc_name,
@@ -473,14 +678,36 @@ def enrich_papyrus_snapshot(snapshot: dict) -> dict:
         enemies_str = ", ".join(combat_enemies) if combat_enemies else "criaturas hostiles del Yermo"
         recent_events.append(f"¡Acaba de empezar un combate en {loc_name} contra {enemies_str}!")
     elif ev == "combat_taunt":
-        enemies_str = ", ".join(combat_enemies) if combat_enemies else "enemigos hostiles"
-        recent_events.append(
-            f"¡Tiroteo activo en {loc_name} contra {enemies_str}! ¡Lanza una advertencia o provocación de combate en personaje como moradora del Refugio 33!"
-        )
+        enemies_str = ", ".join(combat_enemies) if combat_enemies else "enemigos hostiles sin identificar"
+        target_enemy = combat_enemies[0].split(" (")[0] if combat_enemies else "enemigo hostil"
+        snap["taunt_target"] = target_enemy
+        if target_enemy == "enemigo hostil":
+            recent_events.append(
+                f"¡Tiroteo activo en {loc_name} contra enemigos sin identificar! ¡Lanza una provocación genérica SIN inventar facción ni especie!"
+            )
+        else:
+            recent_events.append(
+                f"¡Tiroteo activo en {loc_name} contra {enemies_str}! ¡Lanza una advertencia o provocación en personaje contra {target_enemy}!"
+            )
     elif ev == "combat_kill":
         killed_fid = snap.get("killed_fid", 0)
         killed_race_fid = snap.get("killed_race_fid", 0)
-        killed_from_fid = resolve_fid(killed_fid) or resolve_fid(killed_race_fid)
+        killed_fac = str(snap.get("killed_faction") or "")
+        killed_pa = bool(snap.get("killed_pa", False))
+        killed_wfid = snap.get("killed_weap_fid", 0)
+        killed_from_fid = (
+            _describe_actor_label(
+                killed_fid,
+                killed_race_fid,
+                faction=killed_fac,
+                power_armor=killed_pa,
+                weap_fid=killed_wfid,
+                hostile=True,
+                dead=True,
+            )
+            if (killed_fid or killed_race_fid or killed_fac or killed_pa or killed_wfid)
+            else ""
+        )
         dead_names = [h["kind"] for h in nearby_humans if h.get("dead")] + [a["kind"] for a in nearby_animals if a.get("dead")]
         killed_target = killed_from_fid or (dead_names[0] if dead_names else (combat_enemies[0].split(" (")[0] if combat_enemies else "un enemigo hostil"))
         snap["killed_enemy"] = killed_target
@@ -664,9 +891,14 @@ def enrich_papyrus_snapshot(snapshot: dict) -> dict:
     elif ev == "environment_shift":
         shift_kind = str(snap.get("env_shift_kind") or "").strip().lower()
         if shift_kind == "darkness":
-            recent_events.append(
-                f"Acabáis de adentraros en una zona muy oscura en {loc_name} ({lighting_desc}). Haz un comentario alerta."
-            )
+            if is_interior:
+                recent_events.append(
+                    f"Habéis entrado en una zona más sombría dentro de {loc_name} ({lighting_desc}). Haz un comentario atento del ambiente sin exagerar oscuridad total."
+                )
+            else:
+                recent_events.append(
+                    f"Acabáis de adentraros en una zona muy oscura en {loc_name} ({lighting_desc}). Haz un comentario alerta."
+                )
         else:
             recent_events.append(
                 f"La luz y la hora del día acaban de cambiar en {loc_name} ({lighting_desc}, {weather_str}). Comenta el cambio de ambiente."

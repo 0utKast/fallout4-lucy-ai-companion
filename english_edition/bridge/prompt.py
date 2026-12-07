@@ -351,12 +351,33 @@ def user_message(state: dict, snapshot: dict) -> str:
                 f"STYLE: You and {p_name} just took down {killed_label} in combat! React with a punchy, spirited Lucy MacLean combat remark about dropping {killed_label} in 1 short sentence (max 20 words)."
             )
     elif event == "combat_taunt":
-        enemy_label = nearby_names[0] if nearby_names else "these hostiles"
-        lines.append(f"ACTIVE_COMBAT_TARGET: {enemy_label}")
-        lines.append(f"SITUATION: {latest_event}")
-        lines.append(
-            f"STYLE: You and {p_name} are in a firefight against {enemy_label} at {loc}! Shout a bold, determined Lucy MacLean combat warning or taunt at {enemy_label} in 1 short sentence (max 20 words)."
-        )
+        enemy_label = snapshot.get("taunt_target") or (nearby_names[0] if nearby_names else "hostile")
+        _generic_taunts = {
+            "",
+            "human",
+            "humano",
+            "hostile",
+            "hostile enemy",
+            "hostile attacker",
+            "hostiles",
+            "these hostiles",
+            "enemy",
+            "an enemy",
+            "wastelander",
+            "unidentified hostiles",
+        }
+        if (enemy_label or "").strip().lower() in _generic_taunts:
+            lines.append("ACTIVE_COMBAT_TARGET: unidentified hostile (exact species/faction unknown)")
+            lines.append(f"SITUATION: {latest_event}")
+            lines.append(
+                f"STYLE: You and {p_name} are in an active firefight at {loc}, and the exact enemy species/faction is UNKNOWN! Shout a determined Vault 33 combat taunt directly at the attacker in 1 short sentence (max 20 words) — NEVER guess or invent a faction or species (do NOT call them raider, synth, ghoul, super mutant, gunner, or scavenger)."
+            )
+        else:
+            lines.append(f"ACTIVE_COMBAT_TARGET: {enemy_label}")
+            lines.append(f"SITUATION: {latest_event}")
+            lines.append(
+                f"STYLE: You and {p_name} are in a firefight against {enemy_label} at {loc}! Shout a bold, determined Lucy MacLean combat warning or taunt at {enemy_label} in 1 short sentence (max 20 words) — ONLY refer to them as {enemy_label} (NEVER call them any other faction or species)."
+            )
     elif event == "player_sneak_start":
         lines.append(f"SITUATION: {latest_event}")
         lines.append(
@@ -401,9 +422,15 @@ def user_message(state: dict, snapshot: dict) -> str:
         shift_kind = str(snapshot.get("env_shift_kind") or "").strip().lower()
         lines.append(f"SITUATION: {latest_event}")
         if shift_kind == "darkness":
-            lines.append(
-                f"STYLE: You just stepped into pitch-dark surroundings at {loc} ({sensory_line}). Make a vivid, alert Vault 33 remark to {p_name} in 1-2 short sentences (max 24 words)."
-            )
+            is_int_dark = bool((snapshot.get("world") or {}).get("interior", snapshot.get("interior", False)))
+            if is_int_dark:
+                lines.append(
+                    f"STYLE: You stepped into a dimmer, shadowy corner inside {loc} ({sensory_line}). Make a grounded, observant Vault 33 remark about the shadows or mood to {p_name} in 1-2 short sentences (max 24 words) — do NOT claim it is pitch-black or that you cannot see."
+                )
+            else:
+                lines.append(
+                    f"STYLE: You just stepped into pitch-dark surroundings at {loc} ({sensory_line}). Make a vivid, alert Vault 33 remark to {p_name} in 1-2 short sentences (max 24 words)."
+                )
         else:
             lines.append(
                 f"STYLE: Time of day and light just shifted at {loc} ({sensory_line}). Comment naturally on the changing Commonwealth light in 1-2 short sentences (max 24 words)."

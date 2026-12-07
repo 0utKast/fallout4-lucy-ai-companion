@@ -351,12 +351,34 @@ def user_message(state: dict, snapshot: dict) -> str:
                 f"ESTILO: ¡Tú y {p_name} acabáis de abatir a {killed_label} en pleno combate! Reacciona con una frase triunfal y rápida de Lucy MacLean por derribar a {killed_label} en 1 frase corta (máximo 20 palabras)."
             )
     elif event == "combat_taunt":
-        enemy_label = nearby_names[0] if nearby_names else "estos enemigos"
-        lines.append(f"OBJETIVO_EN_COMBATE: {enemy_label}")
-        lines.append(f"SITUACIÓN: {latest_event}")
-        lines.append(
-            f"ESTILO: ¡Tú y {p_name} estáis en pleno tiroteo contra {enemy_label} en {loc}! Lanza una advertencia o provocación decidida de Lucy MacLean a {enemy_label} en 1 frase corta (máximo 20 palabras)."
-        )
+        enemy_label = snapshot.get("taunt_target") or (nearby_names[0] if nearby_names else "enemigo hostil")
+        _generic_taunts = {
+            "",
+            "human",
+            "humano",
+            "enemigo",
+            "enemigo hostil",
+            "atacante hostil",
+            "enemigos hostiles",
+            "estos enemigos",
+            "enemigos sin identificar",
+            "un enemigo",
+            "hostile",
+            "hostile enemy",
+            "enemy",
+        }
+        if (enemy_label or "").strip().lower() in _generic_taunts:
+            lines.append("OBJETIVO_EN_COMBATE: enemigo hostil sin identificar (especie/facción desconocida)")
+            lines.append(f"SITUACIÓN: {latest_event}")
+            lines.append(
+                f"ESTILO: ¡Tú y {p_name} estáis en pleno tiroteo en {loc} y la especie/facción exacta del enemigo es DESCONOCIDA! Lanza una advertencia o provocación decidida de Lucy MacLean al atacante en 1 frase corta (máximo 20 palabras) — NUNCA inventes una facción o criatura (NO los llames saqueador, synth, necrófago, supermutante, artillero ni carroñero)."
+            )
+        else:
+            lines.append(f"OBJETIVO_EN_COMBATE: {enemy_label}")
+            lines.append(f"SITUACIÓN: {latest_event}")
+            lines.append(
+                f"ESTILO: ¡Tú y {p_name} estáis en pleno tiroteo contra {enemy_label} en {loc}! Lanza una advertencia o provocación decidida de Lucy MacLean a {enemy_label} en 1 frase corta (máximo 20 palabras) — refiérete SOLO a {enemy_label} (NUNCA los llames otra facción o especie)."
+            )
     elif event == "player_sneak_start":
         lines.append(f"SITUACIÓN: {latest_event}")
         lines.append(
@@ -401,9 +423,15 @@ def user_message(state: dict, snapshot: dict) -> str:
         shift_kind = str(snapshot.get("env_shift_kind") or "").strip().lower()
         lines.append(f"SITUACIÓN: {latest_event}")
         if shift_kind == "darkness":
-            lines.append(
-                f"ESTILO: Acabáis de adentraros en una zona muy oscura en {loc} ({sensory_line}). Haz un comentario atento del Refugio 33 a {p_name} en 1-2 frases cortas (máximo 24 palabras)."
-            )
+            is_int_dark = bool((snapshot.get("world") or {}).get("interior", snapshot.get("interior", False)))
+            if is_int_dark:
+                lines.append(
+                    f"ESTILO: Entrasteis en una zona más sombría dentro de {loc} ({sensory_line}). Haz un comentario atento del Refugio 33 a {p_name} sobre las sombras o el ambiente en 1-2 frases cortas (máximo 24 palabras) — NO digas que está totalmente a oscuras ni que no ves nada."
+                )
+            else:
+                lines.append(
+                    f"ESTILO: Acabáis de adentraros en una zona muy oscura en {loc} ({sensory_line}). Haz un comentario atento del Refugio 33 a {p_name} en 1-2 frases cortas (máximo 24 palabras)."
+                )
         else:
             lines.append(
                 f"ESTILO: La luz y la hora del día acaban de cambiar en {loc} ({sensory_line}). Comenta el cambio con naturalidad en 1-2 frases cortas (máximo 24 palabras)."

@@ -362,6 +362,7 @@ def _effective_event_cooldown(ev: str) -> tuple[bool, float]:
 
 
 _last_bark_event_at: dict[str, float] = {}
+_last_darkness_cell_at: dict[tuple[int, int], float] = {}
 _FO4_LOG_TS_RE = re.compile(r"^\[(\d{2}/\d{2}/\d{4}\s*-\s*\d{2}:\d{2}:\d{2}(?:AM|PM)?)\]")
 
 
@@ -495,6 +496,24 @@ def process_snapshot(
         if trace is not None:
             diag_log.emit("DROP_STALE", f"stage=pre_bark reason={stale_pre_reason}", trace=trace)
         return Result(dict(FALLBACK_ACTION), personas.current()["ollama_model"], 0.0)
+
+    if (
+        ev == "environment_shift"
+        and str(snapshot.get("env_shift_kind") or "").strip().lower() == "darkness"
+        and bool((snapshot.get("world") or {}).get("interior", snapshot.get("interior", False)))
+    ):
+        light_now = int(snapshot.get("light_level", 50) if snapshot.get("light_level") is not None else 50)
+        if light_now >= 12:
+            if trace is not None:
+                diag_log.emit("DROP_LIGHT_NOISE", f"interior light_level={light_now}>=12 (stealth-corner sensor noise)", trace=trace)
+            return Result(dict(FALLBACK_ACTION), personas.current()["ollama_model"], 0.0)
+        cell_key = (int(snapshot.get("cell_fid") or 0), int(snapshot.get("loc_fid") or 0))
+        now_dk = time.monotonic()
+        if (now_dk - _last_darkness_cell_at.get(cell_key, -9999.0)) < 300.0:
+            if trace is not None:
+                diag_log.emit("DROP_LIGHT_REPEAT", f"cell={cell_key} light_level={light_now} (<300s dedup)", trace=trace)
+            return Result(dict(FALLBACK_ACTION), personas.current()["ollama_model"], 0.0)
+        _last_darkness_cell_at[cell_key] = now_dk
 
     # Frases icónicas instantáneas (0.00s latencia) fuera del chat: "¡Oki-doki, vamos al lío!", "¡Todo despachado!", Afinidad, etc.
     if is_bark_event(ev) or ev in BARK_EVENT_COOLDOWNS or ev in COMBAT_FREQUENCY_EVENTS or ev in EXPLORATION_FREQUENCY_EVENTS:

@@ -140,6 +140,24 @@ string sLastKillerRole = "player"
 int iLastKillerFID = 0
 int iLastKilledEnemyFID = 0
 int iLastKilledEnemyRaceFID = 0
+string sLastKilledEnemyFaction = ""
+bool bLastKilledEnemyPA = false
+int iLastKilledEnemyWeapFID = 0
+bool bEnemyFactionsProbed = false
+Faction kFacForged = None
+Faction kFacRaider = None
+Faction kFacGunner = None
+Faction kFacTriggerman = None
+Faction kFacCoA = None
+Faction kFacBoS = None
+Faction kFacSynth = None
+Faction kFacInstitute = None
+Faction kFacRailroad = None
+Faction kFacMinutemen = None
+Faction kFacScavenger = None
+Faction kFacScavenger2 = None
+Faction kFacSuperMutant = None
+Faction kFacFeralGhoul = None
 
 int iLastQuests = -1
 int iLastLocks = -1
@@ -199,6 +217,8 @@ Topic LipShortCached = None
 Topic LipLongCached = None
 Topic LipAltCached = None
 Topic LipStopCached = None
+Quest VoiceDriverQuestCached = None
+bool bDedicatedVoiceDriverOn = false
 int iLipSlotIndex = 0
 int iLipPulseCount = 0
 bool bAltLipSlot = false
@@ -512,7 +532,25 @@ Function TriggerCompanionLipSync(Actor akComp, Actor akPlayer, bool abUseLongFal
     endif
 EndFunction
 
+bool Function IsDedicatedVoiceDriverActive()
+    if VoiceDriverQuestCached == None
+        VoiceDriverQuestCached = Game.GetFormFromFile(0x000805, "LucyCompanionFO4.esp") as Quest
+    endif
+    if VoiceDriverQuestCached != None
+        if !VoiceDriverQuestCached.IsRunning()
+            VoiceDriverQuestCached.Start()
+        endif
+        bDedicatedVoiceDriverOn = VoiceDriverQuestCached.IsRunning()
+        return bDedicatedVoiceDriverOn
+    endif
+    bDedicatedVoiceDriverOn = false
+    return false
+EndFunction
+
 Function ScheduleLipSyncPulses()
+    if IsDedicatedVoiceDriverActive()
+        return
+    endif
     if !bWasAILipSyncing && !bOurSayStarted
         StartTimer(0.08, iTimerLipSync)
     endif
@@ -639,6 +677,7 @@ EndFunction
 Event OnQuestInit()
     ApplyEngineRuntimeINIFixes()
     Debug.OpenUserLog("LucyCompanionBridge")
+    IsDedicatedVoiceDriverActive()
     StartTimer(2.5, iTimerStartup)
 EndEvent
 
@@ -784,6 +823,14 @@ Function HandleOnKill(Actor akSender, Actor akVictim, float afNow)
         iLastKilledEnemyRaceFID = kVicRace.GetFormID()
     else
         iLastKilledEnemyRaceFID = 0
+    endif
+    sLastKilledEnemyFaction = DetectActorFactionTag(akVictim)
+    bLastKilledEnemyPA = akVictim.IsInPowerArmor()
+    Weapon kVicWeap = akVictim.GetEquippedWeapon()
+    if kVicWeap != None
+        iLastKilledEnemyWeapFID = kVicWeap.GetFormID()
+    else
+        iLastKilledEnemyWeapFID = 0
     endif
     float fNowEnd = Utility.GetCurrentRealTime()
     if fNowEnd >= afNow && (fNowEnd - afNow) > 4.0
@@ -1720,7 +1767,9 @@ Event OnTimer(int aiTimerID)
         bCompanionSystemV8 = true
         bCompanionSystemV9 = true
         bCompanionSystemV10 = true
-        StartTimer(0.15, iTimerLipSync)
+        if !IsDedicatedVoiceDriverActive()
+            StartTimer(0.15, iTimerLipSync)
+        endif
     endif
 
     if aiTimerID == iTimerLipSync
@@ -1744,7 +1793,7 @@ Event OnTimer(int aiTimerID)
             bWasInMenu = false
             EmitSnapshot("telemetry_sync")
         endif
-        if IsLucyRecruited() && kPlayerL != None && LucyRef != None && IsCompanionInSpeechRange(LucyRef, kPlayerL, 2200.0)
+        if IsLucyRecruited() && kPlayerL != None && LucyRef != None && IsCompanionInSpeechRange(LucyRef, kPlayerL, 2200.0) && !IsDedicatedVoiceDriverActive()
             if bWasAILipSyncing || bOurSayStarted
                 StartTimer(0.10, iTimerLipSync)
             elseif fLastSnapshotEmitRT > 0.0 && fNowLipT >= fLastSnapshotEmitRT && (fNowLipT - fLastSnapshotEmitRT) < 15.0
@@ -2010,7 +2059,9 @@ Event OnTimer(int aiTimerID)
         InitializeCompanionV3()
         bInitialized = true
         StartTimer(3.0, iTimerLoop)
-        StartTimer(0.15, iTimerLipSync)
+        if !IsDedicatedVoiceDriverActive()
+            StartTimer(0.15, iTimerLipSync)
+        endif
         return
     elseif !bCompanionSystemV4 || !bCompanionSystemV5 || !bCompanionSystemV6
         ApplyEngineRuntimeINIFixes()
@@ -2038,9 +2089,10 @@ Event OnTimer(int aiTimerID)
             RegisterAllGameplayEvents(kPlInit, LucyRef)
         endif
         bInitialized = true
+        IsDedicatedVoiceDriverActive()
         EmitSnapshot("telemetry_sync")
         StartTimer(3.0, iTimerLoop)
-        if kPlInit != None && LucyRef != None && IsLucyRecruited() && IsCompanionInSpeechRange(LucyRef, kPlInit, 2200.0)
+        if kPlInit != None && LucyRef != None && IsLucyRecruited() && IsCompanionInSpeechRange(LucyRef, kPlInit, 2200.0) && !IsDedicatedVoiceDriverActive()
             StartTimer(0.15, iTimerLipSync)
         endif
     elseif aiTimerID == iTimerLoop
@@ -2366,6 +2418,14 @@ Event OnTimer(int aiTimerID)
                 if kDVR != None
                     iLastKilledEnemyRaceFID = kDVR.GetFormID()
                 endif
+                sLastKilledEnemyFaction = DetectActorFactionTag(kDeadVictim)
+                bLastKilledEnemyPA = kDeadVictim.IsInPowerArmor()
+                Weapon kDVW = kDeadVictim.GetEquippedWeapon()
+                if kDVW != None
+                    iLastKilledEnemyWeapFID = kDVW.GetFormID()
+                else
+                    iLastKilledEnemyWeapFID = 0
+                endif
                 Actor kEngKiller = kDeadVictim.GetKiller()
                 if kEngKiller == kPlayer || bPlayerKillStatInc
                     sLastKillerRole = "player"
@@ -2401,7 +2461,7 @@ Event OnTimer(int aiTimerID)
                 endif
             endif
 
-            if IsCompanionInSpeechRange(LucyRef, kPlayer, 2200.0)
+            if IsCompanionInSpeechRange(LucyRef, kPlayer, 2200.0) && !IsDedicatedVoiceDriverActive()
                 if fLastLipPollRT <= 0.0 || fNow < fLastLipPollRT || (fNow - fLastLipPollRT) > 2.0
                     StartTimer(0.12, iTimerLipSync)
                 endif
@@ -2678,6 +2738,62 @@ string Function BoolToJson(bool abVal)
     return "false"
 EndFunction
 
+Function ProbeEnemyFactions()
+    if bEnemyFactionsProbed
+        return
+    endif
+    bEnemyFactionsProbed = true
+    kFacForged = Game.GetFormFromFile(0x0013101D, "Fallout4.esm") as Faction
+    kFacRaider = Game.GetFormFromFile(0x0001CBED, "Fallout4.esm") as Faction
+    kFacGunner = Game.GetFormFromFile(0x00058303, "Fallout4.esm") as Faction
+    kFacTriggerman = Game.GetFormFromFile(0x00083AD0, "Fallout4.esm") as Faction
+    kFacCoA = Game.GetFormFromFile(0x0002FB84, "Fallout4.esm") as Faction
+    kFacBoS = Game.GetFormFromFile(0x0005DE41, "Fallout4.esm") as Faction
+    kFacSynth = Game.GetFormFromFile(0x00083B31, "Fallout4.esm") as Faction
+    kFacInstitute = Game.GetFormFromFile(0x0005E558, "Fallout4.esm") as Faction
+    kFacRailroad = Game.GetFormFromFile(0x000994F6, "Fallout4.esm") as Faction
+    kFacMinutemen = Game.GetFormFromFile(0x00068043, "Fallout4.esm") as Faction
+    kFacScavenger = Game.GetFormFromFile(0x000342D0, "Fallout4.esm") as Faction
+    kFacScavenger2 = Game.GetFormFromFile(0x000392FA, "Fallout4.esm") as Faction
+    kFacSuperMutant = Game.GetFormFromFile(0x00058305, "Fallout4.esm") as Faction
+    kFacFeralGhoul = Game.GetFormFromFile(0x00077C6C, "Fallout4.esm") as Faction
+EndFunction
+
+string Function DetectActorFactionTag(Actor akAct)
+    if akAct == None
+        return ""
+    endif
+    ProbeEnemyFactions()
+    if kFacForged != None && akAct.IsInFaction(kFacForged)
+        return "forged"
+    elseif kFacRaider != None && akAct.IsInFaction(kFacRaider)
+        return "raider"
+    elseif kFacGunner != None && akAct.IsInFaction(kFacGunner)
+        return "gunner"
+    elseif kFacTriggerman != None && akAct.IsInFaction(kFacTriggerman)
+        return "triggerman"
+    elseif kFacCoA != None && akAct.IsInFaction(kFacCoA)
+        return "coa"
+    elseif kFacBoS != None && akAct.IsInFaction(kFacBoS)
+        return "bos"
+    elseif kFacSynth != None && akAct.IsInFaction(kFacSynth)
+        return "synth"
+    elseif kFacInstitute != None && akAct.IsInFaction(kFacInstitute)
+        return "institute"
+    elseif kFacRailroad != None && akAct.IsInFaction(kFacRailroad)
+        return "railroad"
+    elseif kFacMinutemen != None && akAct.IsInFaction(kFacMinutemen)
+        return "minutemen"
+    elseif (kFacScavenger != None && akAct.IsInFaction(kFacScavenger)) || (kFacScavenger2 != None && akAct.IsInFaction(kFacScavenger2))
+        return "scavenger"
+    elseif kFacSuperMutant != None && akAct.IsInFaction(kFacSuperMutant)
+        return "super_mutant"
+    elseif kFacFeralGhoul != None && akAct.IsInFaction(kFacFeralGhoul)
+        return "feral_ghoul"
+    endif
+    return ""
+EndFunction
+
 string Function BuildActorJson(Actor akPlayer, Actor akOther)
     if akOther == None || akOther == akPlayer || akOther == LucyRef
         return ""
@@ -2697,8 +2813,15 @@ string Function BuildActorJson(Actor akPlayer, Actor akOther)
     bool bCombat = akOther.IsInCombat()
     bool bHostile = akOther.IsHostileToActor(akPlayer)
     bool bTeammate = akOther.IsPlayerTeammate()
+    string sFac = DetectActorFactionTag(akOther)
+    bool bOtherPA = akOther.IsInPowerArmor()
+    int iOtherWeapFID = 0
+    Weapon kOW = akOther.GetEquippedWeapon()
+    if kOW != None
+        iOtherWeapFID = kOW.GetFormID()
+    endif
 
-    return "{\"base_fid\":" + iBaseFID + ",\"race_fid\":" + iRaceFID + ",\"dist_m\":" + iDistM + ",\"dead\":" + BoolToJson(bDead) + ",\"in_combat\":" + BoolToJson(bCombat) + ",\"hostile\":" + BoolToJson(bHostile) + ",\"teammate\":" + BoolToJson(bTeammate) + "}"
+    return "{\"base_fid\":" + iBaseFID + ",\"race_fid\":" + iRaceFID + ",\"faction\":\"" + sFac + "\",\"power_armor\":" + BoolToJson(bOtherPA) + ",\"weap_fid\":" + iOtherWeapFID + ",\"dist_m\":" + iDistM + ",\"dead\":" + BoolToJson(bDead) + ",\"in_combat\":" + BoolToJson(bCombat) + ",\"hostile\":" + BoolToJson(bHostile) + ",\"teammate\":" + BoolToJson(bTeammate) + "}"
 EndFunction
 
 int Function GetBarkSoundFormID(string asEventName)
@@ -2916,7 +3039,7 @@ Function EmitSnapshot(string asEventName)
     string sNearby = ""
     if bFastSnap
         if asEventName == "combat_kill" && iLastKilledEnemyFID != 0
-            sNearby = "{\"base_fid\":" + iLastKilledEnemyFID + ",\"race_fid\":" + iLastKilledEnemyRaceFID + ",\"dist_m\":8,\"dead\":true,\"in_combat\":false,\"hostile\":true,\"teammate\":false}"
+            sNearby = "{\"base_fid\":" + iLastKilledEnemyFID + ",\"race_fid\":" + iLastKilledEnemyRaceFID + ",\"faction\":\"" + sLastKilledEnemyFaction + "\",\"power_armor\":" + BoolToJson(bLastKilledEnemyPA) + ",\"weap_fid\":" + iLastKilledEnemyWeapFID + ",\"dist_m\":8,\"dead\":true,\"in_combat\":false,\"hostile\":true,\"teammate\":false}"
             kLastKilledEnemy = None
         elseif asEventName == "combat_kill" || asEventName == "combat_taunt" || asEventName == "combat_start"
             Actor kFastAct1 = None
@@ -2997,7 +3120,7 @@ Function EmitSnapshot(string asEventName)
     string sStoryFlags = BuildStoryFlagsJson(kPlayer, LucyRef)
     string sPlayerJson = "{\"hp\":" + iPlayerHP + ",\"rads\":" + iPlayerRads + ",\"in_combat\":" + BoolToJson(bPlayerCombat) + ",\"sneaking\":" + BoolToJson(bPlayerSneak) + ",\"in_power_armor\":" + BoolToJson(bPlayerPA) + ",\"overencumbered\":" + BoolToJson(bPlayerEncumb) + ",\"trespassing\":" + BoolToJson(bPlayerTresp) + ",\"weapon_fid\":" + iWeapFID + ",\"gear_fid\":" + iLastPlayerGearFID + ",\"gear_kind\":\"" + sLastPlayerGearKind + "\",\"pickup_fid\":" + iLastPlayerPickupFID + ",\"pickup_kind\":\"" + sLastPlayerPickupKind + "\",\"dropped_fid\":" + iLastDroppedItemFID + ",\"furn_fid\":" + iLastFurnitureFID + ",\"sleep_hours\":" + iLastSleepWaitHours + "}"
     string sCompJson = "{\"hp\":" + iLucyHP + ",\"in_combat\":" + BoolToJson(bLucyCombat) + ",\"bleedout\":" + BoolToJson(bLucyBleed) + ",\"distance_m\":" + iLucyDistM + ",\"recruited\":" + BoolToJson(bRecruited) + ",\"affinity\":" + iAffinity + ",\"weapon_fid\":" + iLucyWeapFID + ",\"given_fid\":" + iLastGivenItemFID + ",\"given_kind\":\"" + sLastGivenItemKind + "\",\"stance\":\"" + sStance + "\"}"
-    string sCombatMeta = "\"killer_role\":\"" + sLastKillerRole + "\",\"killer_fid\":" + iLastKillerFID + ",\"killed_fid\":" + iLastKilledEnemyFID + ",\"killed_race_fid\":" + iLastKilledEnemyRaceFID
+    string sCombatMeta = "\"killer_role\":\"" + sLastKillerRole + "\",\"killer_fid\":" + iLastKillerFID + ",\"killed_fid\":" + iLastKilledEnemyFID + ",\"killed_race_fid\":" + iLastKilledEnemyRaceFID + ",\"killed_faction\":\"" + sLastKilledEnemyFaction + "\",\"killed_pa\":" + BoolToJson(bLastKilledEnemyPA) + ",\"killed_weap_fid\":" + iLastKilledEnemyWeapFID
 
     if asEventName == "companion_item_given"
         iLastGivenItemFID = 0
@@ -3039,7 +3162,8 @@ Function EmitSnapshot(string asEventName)
         sEnvShiftKind = ""
     endif
 
-    string sJson = "{\"event\":\"" + asEventName + "\",\"voiced_ingame\":" + BoolToJson(bVoicedInGame) + ",\"ack_v\":2,\"ev_src\":\"" + sEvSrcOut + "\",\"env_shift_kind\":\"" + sEnvShiftOut + "\",\"ev_rt\":" + fEvRtOut + ",\"emit_rt\":" + fEmitRT + ",\"papyrus_ms\":" + iPapyrusMs + ",\"lucy_talking\":" + BoolToJson(bLucyTalkNow) + ",\"vanilla_busy\":" + BoolToJson(bVanillaBusyNow) + ",\"in_menu\":" + BoolToJson(Utility.IsInMenuMode()) + ",\"game_hour\":\"" + sGameHour + "\",\"loc_fid\":" + iLocFID + ",\"loc_cleared\":" + BoolToJson(bLocCleared) + ",\"cell_fid\":" + iCellFID + ",\"ws_fid\":" + iWSFID + ",\"interior\":" + BoolToJson(bInterior) + ",\"light_level\":" + iLightLevel + ",\"radio_on\":" + BoolToJson(bRadioOn) + ",\"radio_freq\":" + iRadioFreq + ",\"weather_fid\":" + iWthrFID + ",\"weather_class\":" + iWthrClass + "," + sCombatMeta + ",\"story_flags\":" + sStoryFlags + ",\"player\":" + sPlayerJson + ",\"companion\":" + sCompJson + ",\"nearby_raw\":[" + sNearby + "]}"
+    IsDedicatedVoiceDriverActive()
+    string sJson = "{\"event\":\"" + asEventName + "\",\"voiced_ingame\":" + BoolToJson(bVoicedInGame) + ",\"ack_v\":2,\"vdrv\":" + BoolToJson(bDedicatedVoiceDriverOn) + ",\"ev_src\":\"" + sEvSrcOut + "\",\"env_shift_kind\":\"" + sEnvShiftOut + "\",\"ev_rt\":" + fEvRtOut + ",\"emit_rt\":" + fEmitRT + ",\"papyrus_ms\":" + iPapyrusMs + ",\"lucy_talking\":" + BoolToJson(bLucyTalkNow) + ",\"vanilla_busy\":" + BoolToJson(bVanillaBusyNow) + ",\"in_menu\":" + BoolToJson(Utility.IsInMenuMode()) + ",\"game_hour\":\"" + sGameHour + "\",\"loc_fid\":" + iLocFID + ",\"loc_cleared\":" + BoolToJson(bLocCleared) + ",\"cell_fid\":" + iCellFID + ",\"ws_fid\":" + iWSFID + ",\"interior\":" + BoolToJson(bInterior) + ",\"light_level\":" + iLightLevel + ",\"radio_on\":" + BoolToJson(bRadioOn) + ",\"radio_freq\":" + iRadioFreq + ",\"weather_fid\":" + iWthrFID + ",\"weather_class\":" + iWthrClass + "," + sCombatMeta + ",\"story_flags\":" + sStoryFlags + ",\"player\":" + sPlayerJson + ",\"companion\":" + sCompJson + ",\"nearby_raw\":[" + sNearby + "]}"
 
     Debug.OpenUserLog("LucyCompanionBridge")
     Debug.TraceUser("LucyCompanionBridge", "[LUCY_SNAPSHOT] " + sJson)

@@ -43,6 +43,8 @@ FACTORY_DEFAULTS = {
     "use_prerecorded_barks": "yes",
     "ingame_fuz_audio": "yes",
     "fuz_clause_streaming": "yes",
+    "allow_2d_voice_fallback": "yes",
+    "lip_sync_mode": "chat_only",
     "first_sentence_max_words": "0",
     "tts_min_clause_words": "3",
     "lip_sync_offset_ms": "180",
@@ -215,7 +217,7 @@ def _update_ini_file_in_place(ini_path: Path, values: dict[str, str]) -> None:
         else:
             new_lines.append(line)
 
-    for k in ("player_name", "subtitles_enabled", "chat_hotkey", "use_prerecorded_barks", "ingame_fuz_audio", "minimal_input_mode"):
+    for k in ("player_name", "subtitles_enabled", "chat_hotkey", "use_prerecorded_barks", "ingame_fuz_audio", "allow_2d_voice_fallback", "lip_sync_mode", "minimal_input_mode"):
         if k in values and k not in seen_keys:
             new_lines.append(f"{k} = {values[k]}")
 
@@ -409,6 +411,15 @@ def _get_ini_mtimes(cdir: Path) -> tuple[float, float]:
     return (m1, m2)
 
 
+def _normalize_lip_sync_mode(raw: str) -> str:
+    val = _clean_val(raw).lower().replace("-", "_").replace(" ", "_")
+    if val in ("1", "non_combat", "all_non_combat", "always", "facefx", "facefx_non_combat"):
+        return "non_combat"
+    if val in ("3", "waveform", "fast", "always_waveform", "all_waveform", "no_facefx"):
+        return "waveform"
+    return "chat_only"
+
+
 def load(companion_id: str | None = None) -> dict:
     global _LAST_MTIMES
     _clean_legacy_hud_layout_overrides()
@@ -493,6 +504,8 @@ def load(companion_id: str | None = None) -> dict:
         "use_prerecorded_barks": _clean_val(os.environ.get("USE_PRERECORDED_BARKS") or sec.get("use_prerecorded_barks", "yes")).lower() in ("yes", "true", "1", "on"),
         "ingame_fuz_audio": _clean_val(os.environ.get("INGAME_FUZ_AUDIO") or sec.get("ingame_fuz_audio", "yes")).lower() in ("yes", "true", "1", "on", "auto"),
         "fuz_clause_streaming": _clean_val(os.environ.get("FUZ_CLAUSE_STREAMING") or sec.get("fuz_clause_streaming", "yes")).lower() in ("yes", "true", "1", "on"),
+        "allow_2d_voice_fallback": _clean_val(os.environ.get("ALLOW_2D_VOICE_FALLBACK") or sec.get("allow_2d_voice_fallback", "yes")).lower() in ("yes", "true", "1", "on"),
+        "lip_sync_mode": _normalize_lip_sync_mode(os.environ.get("LIP_SYNC_MODE") or sec.get("lip_sync_mode", "chat_only")),
         "first_sentence_max_words": first_max_words,
         "tts_min_clause_words": tts_min_words,
         "lip_sync_offset_ms": lip_offset_ms,
@@ -541,6 +554,8 @@ def current() -> dict:
                 "use_prerecorded_barks",
                 "ingame_fuz_audio",
                 "fuz_clause_streaming",
+                "allow_2d_voice_fallback",
+                "lip_sync_mode",
                 "first_sentence_max_words",
                 "tts_min_clause_words",
                 "lip_sync_offset_ms",
@@ -625,6 +640,14 @@ def lip_sync_offset_ms() -> int:
 
 def fuz_clause_streaming_enabled() -> bool:
     return bool(current().get("fuz_clause_streaming", True))
+
+
+def allow_2d_voice_fallback() -> bool:
+    return bool(current().get("allow_2d_voice_fallback", True))
+
+
+def lip_sync_mode() -> str:
+    return _normalize_lip_sync_mode(str(current().get("lip_sync_mode", "chat_only")))
 
 
 def first_sentence_max_words() -> int:

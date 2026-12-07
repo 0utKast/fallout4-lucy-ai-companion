@@ -762,6 +762,26 @@ class SubtitleHUD:
                 _notify_ui_sync()
                 _focus_entry()
 
+            def _toggle_2d_fallback() -> None:
+                cur_2d = personas.allow_2d_voice_fallback()
+                try:
+                    personas.save_user_override("allow_2d_voice_fallback", "no" if cur_2d else "yes")
+                except Exception:
+                    pass
+                _notify_ui_sync()
+                _focus_entry()
+
+            def _cycle_lip_sync_mode() -> None:
+                order = ("chat_only", "waveform", "non_combat")
+                cur_lm = personas.lip_sync_mode()
+                nxt = order[(order.index(cur_lm) + 1) % len(order)] if cur_lm in order else "chat_only"
+                try:
+                    personas.save_user_override("lip_sync_mode", nxt)
+                except Exception:
+                    pass
+                _notify_ui_sync()
+                _focus_entry()
+
             def _toggle_subtitles() -> None:
                 nonlocal subs_enabled
                 subs_enabled = not subs_enabled
@@ -1098,6 +1118,48 @@ class SubtitleHUD:
                     command=_toggle_fuz_streaming,
                 )
                 s_btn_fuz_stream.pack(side="left", fill="x", expand=True)
+
+                row_2d_fb = tk.Frame(sec_audio, bg="#0D1911")
+                row_2d_fb.pack(side="top", fill="x", pady=3)
+                tk.Label(
+                    row_2d_fb,
+                    text="Respaldo Audio 2D (Si 3D Ocupado):",
+                    font=("Consolas", 10, "bold"),
+                    fg="#E8F5E9",
+                    bg="#0D1911",
+                    width=30,
+                    anchor="w",
+                ).pack(side="left")
+                s_btn_2d_fb = tk.Button(
+                    row_2d_fb,
+                    font=("Consolas", 10, "bold"),
+                    relief="flat",
+                    padx=12,
+                    pady=4,
+                    command=_toggle_2d_fallback,
+                )
+                s_btn_2d_fb.pack(side="left", fill="x", expand=True)
+
+                row_lip_mode = tk.Frame(sec_audio, bg="#0D1911")
+                row_lip_mode.pack(side="top", fill="x", pady=3)
+                tk.Label(
+                    row_lip_mode,
+                    text="Modo Lip-Sync 3D (Velocidad):",
+                    font=("Consolas", 10, "bold"),
+                    fg="#E8F5E9",
+                    bg="#0D1911",
+                    width=30,
+                    anchor="w",
+                ).pack(side="left")
+                s_btn_lip_mode = tk.Button(
+                    row_lip_mode,
+                    font=("Consolas", 10, "bold"),
+                    relief="flat",
+                    padx=12,
+                    pady=4,
+                    command=_cycle_lip_sync_mode,
+                )
+                s_btn_lip_mode.pack(side="left", fill="x", expand=True)
 
                 row_lip = tk.Frame(sec_audio, bg="#0D1911")
                 row_lip.pack(side="top", fill="x", pady=4)
@@ -1696,6 +1758,33 @@ class SubtitleHUD:
                         fg="#08110B" if fs_on else "#FFD54F",
                         bg="#26FF7E" if fs_on else "#13261A",
                     )
+                    fb2d_on = bool(cfg_s.get("allow_2d_voice_fallback", True))
+                    s_btn_2d_fb.config(
+                        text=" 🎧 Respaldo 2D: SÍ (Reproducir 2D en Menús / Si 3D Ocupado) "
+                        if fb2d_on
+                        else " 🔇 Respaldo 2D: NO (Solo 3D Estricto — Silenciar si 3D no Disponible) ",
+                        fg="#08110B" if fb2d_on else "#FFD54F",
+                        bg="#26FF7E" if fb2d_on else "#13261A",
+                    )
+                    lm_cur = personas._normalize_lip_sync_mode(str(cfg_s.get("lip_sync_mode", "chat_only")))
+                    if lm_cur == "non_combat":
+                        s_btn_lip_mode.config(
+                            text=" 👄 Sinc. Labial: TODO NO-COMBATE (FaceFX Chat+Ambiente) ",
+                            fg="#08110B",
+                            bg="#80D8FF",
+                        )
+                    elif lm_cur == "waveform":
+                        s_btn_lip_mode.config(
+                            text=" 🚀 Sinc. Labial: SIEMPRE ONDA (Máxima Velocidad) ",
+                            fg="#FFD54F",
+                            bg="#13261A",
+                        )
+                    else:
+                        s_btn_lip_mode.config(
+                            text=" ⚡ Sinc. Labial: SOLO CHAT FaceFX (Ambiente Rápido — Recom.) ",
+                            fg="#08110B",
+                            bg="#26FF7E",
+                        )
                     lip_ms = int(cfg_s.get("lip_sync_offset_ms", 180))
                     lip_var.set(lip_ms)
                     s_lbl_lip.config(text=f"{lip_ms} ms")
