@@ -12,7 +12,7 @@
 > - 🇪🇸 **[Documentación en Español (Guía Completa, Arquitectura e Instalación)](#documentación-en-español)**
 > - 🎬 **[Watch the Real-Time In-Game Video Showcase on YouTube / Ver Vídeo de Demostración en YouTube](https://youtu.be/JSrjqPxMAB4)**
 > - 📦 **[Download on Nexus Mods (Fallout 4 Mod #110865)](https://www.nexusmods.com/fallout4/mods/110865)**
-> - 🌐 **[Official Hub & Releases / Portal Oficial — 0utkast.github.io](https://0utkast.github.io/)**
+> - 🌐 **[Official Hub & Releases / Portal Oficial — videotutoriales.com](https://videotutoriales.com/)**
 
 [![Watch the Real-Time Showcase on YouTube](https://img.youtube.com/vi/JSrjqPxMAB4/maxresdefault.jpg)](https://youtu.be/JSrjqPxMAB4)
 
