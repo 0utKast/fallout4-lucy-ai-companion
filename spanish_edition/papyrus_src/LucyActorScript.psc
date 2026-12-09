@@ -4,6 +4,15 @@ Quest Property LucyQuest Auto
 
 Event OnLoad()
     Self.IgnoreFriendlyHits(true)
+    Actor kPlFF = Game.GetPlayer()
+    Perk kNoFF = Game.GetFormFromFile(0x000881, "LucyCompanionFO4.esp") as Perk
+    if kPlFF != None && kNoFF != None && !kPlFF.HasPerk(kNoFF)
+        kPlFF.AddPerk(kNoFF, false)
+    endif
+    Perk kNoPlDmg = Game.GetFormFromFile(0x000882, "LucyCompanionFO4.esp") as Perk
+    if kNoPlDmg != None && !Self.HasPerk(kNoPlDmg)
+        Self.AddPerk(kNoPlDmg, false)
+    endif
 EndEvent
 
 Event OnActivate(ObjectReference akActionRef)

@@ -670,6 +670,15 @@ Function ApplyLucyCompanionKeywords()
         LucyRef.ChangeAnimFaceArchetype(kwFaceFriendly)
     endif
     LucyRef.SetAnimArchetypeFriendly()
+    Actor kPlFF = Game.GetPlayer()
+    Perk kNoFF = Game.GetFormFromFile(0x000881, "LucyCompanionFO4.esp") as Perk
+    if kPlFF != None && kNoFF != None && !kPlFF.HasPerk(kNoFF)
+        kPlFF.AddPerk(kNoFF, false)
+    endif
+    Perk kNoPlDmg = Game.GetFormFromFile(0x000882, "LucyCompanionFO4.esp") as Perk
+    if kNoPlDmg != None && !LucyRef.HasPerk(kNoPlDmg)
+        LucyRef.AddPerk(kNoPlDmg, false)
+    endif
 EndFunction
 
 Event OnQuestInit()

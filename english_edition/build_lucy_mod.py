@@ -1237,6 +1237,12 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
             lucy_subs.extend(pack_zstr("SHRT", "Lucy"))
         elif st_n == "SHRT":
             pass
+        elif st_n == "RNAM":
+            lucy_subs.extend(tina_raw[sp_n : sp_n + 6 + ss_n])
+            lucy_subs.extend(pack_sub("PRKZ", struct.pack("<I", 1)))
+            lucy_subs.extend(pack_sub("PRKR", struct.pack("<IB", 0x01000882, 1)))
+        elif st_n in ("PRKZ", "PRKR"):
+            pass
         elif st_n == "PNAM":
             if not wrote_pnam:
                 for p_fid in lucy_pnam_fids:
@@ -1342,9 +1348,45 @@ def build_esp_file(tpl: dict, dst_esp: str, event_anam_map: dict[str, list[str]]
     perk_subs.extend(pack_sub("EPFB", b"\x04\x00"))
     perk_subs.extend(pack_sub("EPFD", struct.pack("<f", 1.15)))
     perk_subs.extend(pack_sub("PRKF", b""))
+
+    # PerkLucyNoFriendlyFire (0x01000881, applied to Player): zeroes incoming damage & limb damage from Lucy (bullets, melee, explosives)
+    ctda_is_lucy = struct.pack("<B3sfH2sIIIIi", 0x00, b"\x00\x00\x00", 1.0, 72, b"\x00\x00", 0x01000820, 0, 0, 0, -1)
+    ff_player_subs = bytearray()
+    ff_player_subs.extend(pack_zstr("EDID", "PerkLucyNoFriendlyFire"))
+    ff_player_subs.extend(pack_zstr("FULL", ""))
+    ff_player_subs.extend(pack_zstr("DESC", ""))
+    ff_player_subs.extend(pack_sub("DATA", b"\x00\x00\x01\x00\x01"))
+    for ep_op in (0x24, 0x04):  # 0x24 Mod Incoming Damage, 0x04 Mod Incoming Limb Damage -> Multiply 0.0
+        ff_player_subs.extend(pack_sub("PRKE", b"\x02\x00\x00"))
+        ff_player_subs.extend(pack_sub("DATA", bytes([ep_op, 0x03, 0x03])))
+        ff_player_subs.extend(pack_sub("PRKC", b"\x01"))  # Attacker
+        ff_player_subs.extend(pack_sub("CTDA", ctda_is_lucy))
+        ff_player_subs.extend(pack_sub("EPFT", b"\x01"))
+        ff_player_subs.extend(pack_sub("EPFB", b"\x00\x00"))
+        ff_player_subs.extend(pack_sub("EPFD", struct.pack("<f", 0.0)))
+        ff_player_subs.extend(pack_sub("PRKF", b""))
+
+    # PerkLucyNoPlayerDamage (0x01000882, applied to Lucy): zeroes Lucy's outgoing attack damage when target is Player (0x00000007)
+    ctda_is_player = struct.pack("<B3sfH2sIIIIi", 0x00, b"\x00\x00\x00", 1.0, 72, b"\x00\x00", 0x00000007, 0, 0, 0, -1)
+    ff_lucy_subs = bytearray()
+    ff_lucy_subs.extend(pack_zstr("EDID", "PerkLucyNoPlayerDamage"))
+    ff_lucy_subs.extend(pack_zstr("FULL", ""))
+    ff_lucy_subs.extend(pack_zstr("DESC", ""))
+    ff_lucy_subs.extend(pack_sub("DATA", b"\x00\x00\x01\x00\x01"))
+    ff_lucy_subs.extend(pack_sub("PRKE", b"\x02\x00\x00"))
+    ff_lucy_subs.extend(pack_sub("DATA", b"\x23\x03\x03"))  # 0x23 Mod Attack Damage -> Multiply 0.0
+    ff_lucy_subs.extend(pack_sub("PRKC", b"\x02"))  # Target
+    ff_lucy_subs.extend(pack_sub("CTDA", ctda_is_player))
+    ff_lucy_subs.extend(pack_sub("EPFT", b"\x01"))
+    ff_lucy_subs.extend(pack_sub("EPFB", b"\x00\x00"))
+    ff_lucy_subs.extend(pack_sub("EPFD", struct.pack("<f", 0.0)))
+    ff_lucy_subs.extend(pack_sub("PRKF", b""))
+
     grup_perk = pack_grup_top(
         b"PERK",
-        pack_record("PERK", 0x01000880, bytes(perk_subs), fver=perk_fver, v2=perk_v2),
+        pack_record("PERK", 0x01000880, bytes(perk_subs), fver=perk_fver, v2=perk_v2)
+        + pack_record("PERK", 0x01000881, bytes(ff_player_subs), fver=perk_fver, v2=perk_v2)
+        + pack_record("PERK", 0x01000882, bytes(ff_lucy_subs), fver=perk_fver, v2=perk_v2),
     )
 
     # 9c. MESG: 0x01000870..0x01000874 (Vault 111 Recruitment Menu, Companion Menu & Affinity Status)
